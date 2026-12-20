@@ -213,8 +213,8 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void);
 @property CGRect duoDivisionRect;
 @property BOOL duoHingeOpen;
 @property NSInteger duoVerticalEdge;
-@property BOOL duoLaptopActive;
-@property(nullable,copy) void (^duoLaptopActiveChanged)(BOOL active);
+@property(nonatomic) BOOL duoLaptopActive;
+@property(nullable,copy) void (^relativeTouchpadChanged)(BOOL enabled);
 @property CGRect duoTopRegion;
 @property(nullable) UIView *duoKeyRow;
 @property(nullable) UIButton *duoKeyboardButton;
@@ -408,6 +408,14 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     [self setNeedsLayout];
     self.accessibilityLabel=enabled?@"External desktop touchpad":@"Linux GUI display";
     [self refreshPointerMode];
+    if(_relativeTouchpadChanged)_relativeTouchpadChanged(enabled);
+}
+- (void)setDuoLaptopActive:(BOOL)active {
+    if(_duoLaptopActive==active)return;
+    _duoLaptopActive=active;
+    if(active){_portraitPad.hint.alpha=0;[self showHint:_portraitPad.hint];}
+    if(self.isFirstResponder)[self reloadInputViews];
+    [self setNeedsLayout];
 }
 - (void)updateCursor{
     // DeX-style output: the phone is a touchpad, the pointer is on the display.
@@ -456,19 +464,13 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     CGFloat W=self.bounds.size.width,H=self.bounds.size.height;
     lr_duo_laptop_layout duo;
     lr_rect division={_duoDivisionRect.origin.x,_duoDivisionRect.origin.y,_duoDivisionRect.size.width,_duoDivisionRect.size.height};
-    BOOL useDuo=_desktopControls&&!_relativeTouchpad&&_duoFoldReported&&
+    BOOL layoutDuo=_duoLaptopActive&&_desktopControls&&!_relativeTouchpad&&_duoFoldReported&&
         lr_duo_compute_laptop_layout(W,H,safe.top,safe.bottom,safe.left,safe.right,_pixelWidth,_pixelHeight,division,_softwareKeyboardVisible,&duo);
-    if(useDuo!=_duoLaptopActive){
-        _duoLaptopActive=useDuo;
-        if(useDuo){_portraitPad.hint.alpha=0;[self showHint:_portraitPad.hint];}
-        if(self.isFirstResponder)[self reloadInputViews];
-        if(_duoLaptopActiveChanged)_duoLaptopActiveChanged(useDuo);
-    }
     CGRect area=self.bounds;
     BOOL usePad=NO;
     lr_rect desk={0},pad={0};
     BOOL pill=_dock&&_desktopControls;
-    if(useDuo){
+    if(layoutDuo){
         _portraitPadActive=NO;
         _duoTopRegion=CGRectMake(duo.top_region.x,duo.top_region.y,duo.top_region.w,duo.top_region.h);
         area=_duoTopRegion;
@@ -481,6 +483,14 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
             _portraitPad.frame=CGRectMake(duo.trackpad.x,duo.trackpad.y,duo.trackpad.w,duo.trackpad.h);
             [self bringSubviewToFront:_portraitPad];
         }
+        _dock.hidden=YES;
+        _dockHandle.hidden=YES;
+        if(pill!=_dockShown){_dockShown=pill;if(_dockVisibilityChanged)_dockVisibilityChanged(pill);}
+    } else if(_duoLaptopActive){
+        _portraitPadActive=NO;
+        _duoTopRegion=CGRectZero;
+        _duoKeyRow.hidden=YES;
+        _portraitPad.hidden=YES;
         _dock.hidden=YES;
         _dockHandle.hidden=YES;
         if(pill!=_dockShown){_dockShown=pill;if(_dockVisibilityChanged)_dockVisibilityChanged(pill);}
@@ -544,7 +554,7 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
         CGFloat k=40;
         // Hidden before the first frame (nothing to type into) and while the iOS
         // keyboard is open (its Linux-keys bar has its own hide key).
-        _keyboardButton.hidden=useDuo||!_desktopControls||!_pixelWidth||!_pixelHeight||(_softwareKeyboardVisible&&!_relativeTouchpad)||_dockShown;   // the pill/deck has its own keyboard key
+        _keyboardButton.hidden=_duoLaptopActive||!_desktopControls||!_pixelWidth||!_pixelHeight||(_softwareKeyboardVisible&&!_relativeTouchpad)||_dockShown;   // the pill/deck has its own keyboard key
         if(usePad)_keyboardButton.frame=CGRectMake(pad.x+pad.w-k,pad.y-k-8,k,k);
         else if(_relativeTouchpad)_keyboardButton.frame=CGRectMake(self.bounds.size.width-MAX(16,safe.right+16)-k,self.bounds.size.height-MAX(16,safe.bottom+8)-k,k,k);
         else _keyboardButton.frame=CGRectMake(self.bounds.size.width-MAX(8,safe.right+8)-k-40,MAX(4,safe.top+4),k,k);
@@ -996,7 +1006,7 @@ extern int lr_drm_scanout_copy(void *dst, size_t capacity, uint64_t serial, stru
 @property NSMutableArray<UIButton *> *modifierButtons;
 @property NSArray<UIView *> *launchControls;
 @property UISegmentedControl *resolution;
-@property BOOL desktopMode;
+@property(nonatomic) BOOL desktopMode;
 @property NSTimer *queuedLaunchTimer; // retries a launch request held while the desktop starts
 @property BOOL desktopPainted;
 // Input round trip: the app moved the pointer over RFB and the X server
@@ -1041,7 +1051,7 @@ extern int lr_drm_scanout_copy(void *dst, size_t capacity, uint64_t serial, stru
 @property NSArray<NSLayoutConstraint *> *normalStackConstraints;
 @property NSArray<NSLayoutConstraint *> *duoStackConstraints;
 @property BOOL duoStackConstraintsActive;
-@property BOOL reportedDuoLaptopActive;
+@property(nonatomic, readwrite) BOOL duoLaptopActive;
 @property BOOL duoFoldActive;
 @property BOOL duoHingeOpen;
 @property CGRect duoDivisionRect;
@@ -1337,7 +1347,7 @@ static NSString *DesktopDegradedNotice(NSString *state);
     [_stack addArrangedSubview:browsers];_resolution=[[UISegmentedControl alloc] initWithItems:_desktopMode?@[@"640×480",@"800×600",@"1024×768",@"960×540",@"Fit"]:@[@"640×480",@"800×600",@"1024×768"]];_resolution.selectedSegmentIndex=_desktopMode?LRRuntimeBridge.desktopResolutionIndex:0;_resolution.accessibilityIdentifier=@"Display resolution";[_stack addArrangedSubview:_resolution];_launchControls=@[actions,apps,mesaActions,blenderActions,browsers,clock,_resolution];_status=[UILabel new];_status.numberOfLines=0;_status.font=[UIFont systemFontOfSize:13];_status.accessibilityIdentifier=@"GUI status";_status.text=@"Install GUI Support in this environment, then open xclock or xterm. Install Qt Support for the Qt test. DISPLAY and authentication are set automatically per session. Debian GUI/browser acceptance requires physical testing.";[_stack addArrangedSubview:_status];
     _surface=[LRFramebufferView new];[_stack addArrangedSubview:_surface];[_surface.heightAnchor constraintGreaterThanOrEqualToConstant:100].active=YES;
     __weak typeof(self) weakDuo=self;
-    _surface.duoLaptopActiveChanged=^(BOOL active){(void)active;dispatch_async(dispatch_get_main_queue(),^{[weakDuo syncDuoLaptopActivation];});};
+    _surface.relativeTouchpadChanged=^(BOOL enabled){(void)enabled;[weakDuo syncDuoLaptopActivation];};
     _modifierButtons=[NSMutableArray new];
     UIStackView *toolbar=[UIStackView new];_inputToolbar=toolbar;toolbar.spacing=4;toolbar.distribution=UIStackViewDistributionFillEqually;
     UIStackView *arrows=[UIStackView new];arrows.spacing=4;arrows.distribution=UIStackViewDistributionFillEqually;
@@ -2023,7 +2033,7 @@ static NSString *DesktopDegradedNotice(NSString *state){
     UIView *target=[self externalOutputActive]?LRCurrentExternalDisplay.view:_surface;
     [target layoutIfNeeded];
     CGSize s=target.bounds.size;
-    if(![self externalOutputActive]&&_surface.duoLaptopActive&&_surface.duoTopRegion.size.width>=1&&_surface.duoTopRegion.size.height>=1)
+    if(![self externalOutputActive]&&_duoLaptopActive&&_surface.duoTopRegion.size.width>=1&&_surface.duoTopRegion.size.height>=1)
         s=_surface.duoTopRegion.size;
     else if(s.width<1||s.height<1)s=self.view.bounds.size;
     return [self fitScreenGeometryForSize:s];
@@ -2561,17 +2571,34 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
 - (void)setImmersive:(BOOL)hide{_immersive=hide;_inputToolbar.hidden=hide||_desktopMode;[_surface setNeedsLayout];_status.hidden=hide||_surface.dockShown;_immersiveButton.hidden=!hide||_surface.dock!=nil;   /* the pill has every control */[self.navigationController setNavigationBarHidden:hide||_surface.dockShown animated:YES];[self setNeedsStatusBarAppearanceUpdate];}
 - (void)toggleImmersive{[self setImmersive:!_immersive];}
 - (void)setImmersive:(BOOL)hide animated:(BOOL)animated{[self setImmersive:hide];}
-- (BOOL)duoLaptopActive{return _desktopMode&&_surface.duoLaptopActive;}
+- (void)setDesktopMode:(BOOL)desktopMode{
+    if(_desktopMode==desktopMode)return;
+    _desktopMode=desktopMode;
+    [self syncDuoLaptopActivation];
+}
+- (BOOL)shouldUseDuoLaptopLayout{
+    if(!_desktopMode||!_duoFoldActive||!self.isViewLoaded||!_surface||_surface.relativeTouchpad)return NO;
+    CGRect bounds=self.view.bounds;
+    if(bounds.size.width<=0||bounds.size.height<=0||CGRectIsEmpty(_duoDivisionRect))return NO;
+    UIEdgeInsets safe=self.view.safeAreaInsets;
+    lr_rect division={_duoDivisionRect.origin.x,_duoDivisionRect.origin.y,_duoDivisionRect.size.width,_duoDivisionRect.size.height};
+    lr_duo_laptop_layout duo;
+    return lr_duo_compute_laptop_layout(bounds.size.width,bounds.size.height,
+        safe.top,safe.bottom,safe.left,safe.right,
+        _surface.pixelWidth,_surface.pixelHeight,
+        division,_surface.softwareKeyboardVisible,&duo)?YES:NO;
+}
 - (void)syncDuoLaptopActivation{
-    BOOL active=self.duoLaptopActive;
+    BOOL active=[self shouldUseDuoLaptopLayout];
     if(self.isViewLoaded&&_normalStackConstraints&&_duoStackConstraints&&active!=_duoStackConstraintsActive){
         _duoStackConstraintsActive=active;
         [NSLayoutConstraint deactivateConstraints:active?_normalStackConstraints:_duoStackConstraints];
         [NSLayoutConstraint activateConstraints:active?_duoStackConstraints:_normalStackConstraints];
         [self.view setNeedsLayout];
     }
-    if(active!=_reportedDuoLaptopActive){
-        _reportedDuoLaptopActive=active;
+    if(_surface)_surface.duoLaptopActive=active;
+    if(active!=_duoLaptopActive){
+        _duoLaptopActive=active;
         [NSNotificationCenter.defaultCenter postNotificationName:LRGUIDuoLaptopActiveDidChangeNotification
                                                           object:self
                                                         userInfo:@{@"active":@(active)}];
@@ -2598,9 +2625,10 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     if(!changed)return self.duoLaptopActive;
     BOOL foldToggled=active!=_duoFoldActive;
     _duoFoldActive=active;_duoDivisionRect=division;_duoHingeOpen=hingeOpen;_duoVerticalEdge=verticalEdge;
+    [self syncDuoLaptopActivation];
+    if(self.isViewLoaded&&!CGRectIsEmpty(self.view.bounds))[self.view layoutIfNeeded];
     [self applyDuoFoldGeometry];
     if(self.isViewLoaded&&!CGRectIsEmpty(_surface.bounds))[_surface layoutIfNeeded];
-    [self syncDuoLaptopActivation];
     if(foldToggled){
         // Non-destructive viewport adaptation: keep the running RFB/X11 session intact.
         [_surface fitViewport];
@@ -2612,7 +2640,12 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
 }
 - (void)viewDidLayoutSubviews{
     [super viewDidLayoutSubviews];
-    if(_desktopMode&&_duoFoldActive)[self applyDuoFoldGeometry];
+    [self syncDuoLaptopActivation];
+    if(_desktopMode)[self applyDuoFoldGeometry];
+}
+- (void)viewSafeAreaInsetsDidChange{
+    [super viewSafeAreaInsetsDidChange];
+    [self syncDuoLaptopActivation];
 }
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
     [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
@@ -2620,6 +2653,7 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
         id automatic=[NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerDesktop.autoFullscreen"];
         [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext>c){
             if(!automatic||[automatic boolValue])[self setImmersive:size.width>size.height];
+            [self syncDuoLaptopActivation];
             [self applyDuoFoldGeometry];
             self.directScanoutForceFull=YES;
             if(self.client)[self.client requestFullUpdate];

@@ -213,6 +213,40 @@ static void test_duo_laptop_layout(void) {
     assert(lr_duo_is_laptop_fold(840.0, 240.0, true, short_top_division));
     assert(!lr_duo_compute_laptop_layout(840.0, 240.0, 0.0, 0.0, 0.0, 0.0,
                                          2520, 1288, short_top_division, false, &layout));
+
+    // Chicken-and-egg eligibility must be decided against full-bleed view bounds,
+    // not the inset/keyboard-avoiding surface frame.
+    // Repro 1: mid-hinge {0,440,840,20} while software keyboard is open (~400pt).
+    // Full-bleed 840x900 (safe_top 24) succeeds; inset 760x450 surface at (56,32)
+    // with converted division {-56,408,840,20} fails (deck_top 434, deck_h < 44).
+    lr_duo_laptop_layout repro1;
+    assert(lr_duo_compute_laptop_layout(840.0, 900.0, 24.0, 0.0, 0.0, 0.0,
+                                        2520, 1288, division, true, &repro1));
+    assert(repro1.desktop.y + repro1.desktop.h <= division.y - LR_DUO_HINGE_CLEARANCE + 1e-9);
+    assert(repro1.key_row.y >= division.y + division.h + LR_DUO_HINGE_CLEARANCE - 1e-9);
+    assert(repro1.key_row.h == LR_DUO_KEY_ROW_HEIGHT);
+    assert(repro1.trackpad.w == 0.0 && repro1.trackpad.h == 0.0);
+    lr_rect repro1_inset_division = {division.x - 56.0, division.y - 32.0, division.w, division.h};
+    assert(lr_duo_is_laptop_fold(760.0, 450.0, true, repro1_inset_division));
+    assert(!lr_duo_compute_laptop_layout(760.0, 450.0, 0.0, 0.0, 0.0, 0.0,
+                                         2520, 1288, repro1_inset_division, true, &layout));
+
+    // Repro 2: inset-only with keyboard closed. Full-bleed 840x900 (safe 24,20,44,12)
+    // with hinge {0,800,840,20} succeeds (deck_h = 54 >= 44), whereas the inset
+    // 760x840 surface at (56,32) with converted division {-56,768,840,20} fails
+    // (deck_h = 34 < 44).
+    lr_rect repro2_division = {0.0, 800.0, 840.0, 20.0};
+    lr_duo_laptop_layout repro2;
+    assert(lr_duo_compute_laptop_layout(840.0, 900.0, 24.0, 20.0, 44.0, 12.0,
+                                        2520, 1288, repro2_division, false, &repro2));
+    assert(fabs(repro2.deck.h - 54.0) < 1e-9);
+    assert(repro2.key_row.h == LR_DUO_KEY_ROW_HEIGHT);
+    assert(repro2.trackpad.w == 0.0 && repro2.trackpad.h == 0.0);
+    lr_rect repro2_inset_division = {repro2_division.x - 56.0, repro2_division.y - 32.0,
+                                     repro2_division.w, repro2_division.h};
+    assert(lr_duo_is_laptop_fold(760.0, 840.0, true, repro2_inset_division));
+    assert(!lr_duo_compute_laptop_layout(760.0, 840.0, 0.0, 0.0, 0.0, 0.0,
+                                         2520, 1288, repro2_inset_division, false, &layout));
 }
 
 int main(void) {
