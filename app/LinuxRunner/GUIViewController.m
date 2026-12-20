@@ -214,6 +214,7 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void);
 @property BOOL duoHingeOpen;
 @property NSInteger duoVerticalEdge;
 @property BOOL duoLaptopActive;
+@property(nullable,copy) void (^duoLaptopActiveChanged)(BOOL active);
 @property CGRect duoTopRegion;
 @property(nullable) UIView *duoKeyRow;
 @property(nullable) UIButton *duoKeyboardButton;
@@ -461,6 +462,7 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
         _duoLaptopActive=useDuo;
         if(useDuo){_portraitPad.hint.alpha=0;[self showHint:_portraitPad.hint];}
         if(self.isFirstResponder)[self reloadInputViews];
+        if(_duoLaptopActiveChanged)_duoLaptopActiveChanged(useDuo);
     }
     CGRect area=self.bounds;
     BOOL usePad=NO;
@@ -1038,11 +1040,14 @@ extern int lr_drm_scanout_copy(void *dst, size_t capacity, uint64_t serial, stru
 @property BOOL trackpadRequested;
 @property NSArray<NSLayoutConstraint *> *normalStackConstraints;
 @property NSArray<NSLayoutConstraint *> *duoStackConstraints;
+@property BOOL duoStackConstraintsActive;
+@property BOOL reportedDuoLaptopActive;
 @property BOOL duoFoldActive;
 @property BOOL duoHingeOpen;
 @property CGRect duoDivisionRect;
 @property NSInteger duoVerticalEdge;
 - (void)updateStorageActivity;
+- (void)syncDuoLaptopActivation;
 @end
 enum { LRStartIdle, LRStartChecking, LRStartRepairing, LRStartSession, LRStartFailed };
 // ---- External display (second screen) ----------------------------------
@@ -1052,6 +1057,7 @@ enum { LRStartIdle, LRStartChecking, LRStartRepairing, LRStartSession, LRStartFa
 // keyboard, mouse, trackpad). With "Fit Screen", the X display is sized to the
 // external screen. The scene is non-interactive by iOS design.
 NSNotificationName const LRExternalDisplayChangedNotification = @"LRExternalDisplayChanged";
+NSNotificationName const LRGUIDuoLaptopActiveDidChangeNotification = @"LRGUIDuoLaptopActiveDidChangeNotification";
 NSString *const LRExternalDisplayEnabledKey = @"LinuxRunnerDesktop.externalDisplay";
 static BOOL LRExternalOutputEnabled(void) {
     id value=[NSUserDefaults.standardUserDefaults objectForKey:LRExternalDisplayEnabledKey];
@@ -1311,7 +1317,8 @@ static NSString *DesktopDegradedNotice(NSString *state);
         [_stack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_stack.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
     ];
-    [NSLayoutConstraint activateConstraints:(_desktopMode&&_duoFoldActive)?_duoStackConstraints:_normalStackConstraints];
+    _duoStackConstraintsActive=NO;
+    [NSLayoutConstraint activateConstraints:_normalStackConstraints];
     UIStackView *actions=[UIStackView new];actions.spacing=12;actions.distribution=UIStackViewDistributionFillEqually;
     for(NSArray *item in @[@[@"Install GUI Support",@"install"],@[@"Run X11 Test",@"runTest"],@[@"Run xterm",@"runXterm"]]){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:item[0] forState:UIControlStateNormal];b.titleLabel.font=[UIFont systemFontOfSize:13];b.accessibilityIdentifier=item[0];[b addTarget:self action:NSSelectorFromString(item[1]) forControlEvents:UIControlEventTouchUpInside];[actions addArrangedSubview:b];}
     [_stack addArrangedSubview:actions];
@@ -1329,6 +1336,8 @@ static NSString *DesktopDegradedNotice(NSString *state);
     for(NSArray *item in @[@[@"Install Browser Support",@"installBrowser"],@[@"Run LinuxRunner Browser",@"runBrowser"],@[@"Run Firefox",@"runFirefox"]]){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:item[0] forState:UIControlStateNormal];b.titleLabel.font=[UIFont systemFontOfSize:12];b.titleLabel.numberOfLines=2;b.accessibilityIdentifier=item[0];[b addTarget:self action:NSSelectorFromString(item[1]) forControlEvents:UIControlEventTouchUpInside];[browsers addArrangedSubview:b];}
     [_stack addArrangedSubview:browsers];_resolution=[[UISegmentedControl alloc] initWithItems:_desktopMode?@[@"640×480",@"800×600",@"1024×768",@"960×540",@"Fit"]:@[@"640×480",@"800×600",@"1024×768"]];_resolution.selectedSegmentIndex=_desktopMode?LRRuntimeBridge.desktopResolutionIndex:0;_resolution.accessibilityIdentifier=@"Display resolution";[_stack addArrangedSubview:_resolution];_launchControls=@[actions,apps,mesaActions,blenderActions,browsers,clock,_resolution];_status=[UILabel new];_status.numberOfLines=0;_status.font=[UIFont systemFontOfSize:13];_status.accessibilityIdentifier=@"GUI status";_status.text=@"Install GUI Support in this environment, then open xclock or xterm. Install Qt Support for the Qt test. DISPLAY and authentication are set automatically per session. Debian GUI/browser acceptance requires physical testing.";[_stack addArrangedSubview:_status];
     _surface=[LRFramebufferView new];[_stack addArrangedSubview:_surface];[_surface.heightAnchor constraintGreaterThanOrEqualToConstant:100].active=YES;
+    __weak typeof(self) weakDuo=self;
+    _surface.duoLaptopActiveChanged=^(BOOL active){(void)active;dispatch_async(dispatch_get_main_queue(),^{[weakDuo syncDuoLaptopActivation];});};
     _modifierButtons=[NSMutableArray new];
     UIStackView *toolbar=[UIStackView new];_inputToolbar=toolbar;toolbar.spacing=4;toolbar.distribution=UIStackViewDistributionFillEqually;
     UIStackView *arrows=[UIStackView new];arrows.spacing=4;arrows.distribution=UIStackViewDistributionFillEqually;
@@ -2552,6 +2561,22 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
 - (void)setImmersive:(BOOL)hide{_immersive=hide;_inputToolbar.hidden=hide||_desktopMode;[_surface setNeedsLayout];_status.hidden=hide||_surface.dockShown;_immersiveButton.hidden=!hide||_surface.dock!=nil;   /* the pill has every control */[self.navigationController setNavigationBarHidden:hide||_surface.dockShown animated:YES];[self setNeedsStatusBarAppearanceUpdate];}
 - (void)toggleImmersive{[self setImmersive:!_immersive];}
 - (void)setImmersive:(BOOL)hide animated:(BOOL)animated{[self setImmersive:hide];}
+- (BOOL)duoLaptopActive{return _desktopMode&&_surface.duoLaptopActive;}
+- (void)syncDuoLaptopActivation{
+    BOOL active=self.duoLaptopActive;
+    if(self.isViewLoaded&&_normalStackConstraints&&_duoStackConstraints&&active!=_duoStackConstraintsActive){
+        _duoStackConstraintsActive=active;
+        [NSLayoutConstraint deactivateConstraints:active?_normalStackConstraints:_duoStackConstraints];
+        [NSLayoutConstraint activateConstraints:active?_duoStackConstraints:_normalStackConstraints];
+        [self.view setNeedsLayout];
+    }
+    if(active!=_reportedDuoLaptopActive){
+        _reportedDuoLaptopActive=active;
+        [NSNotificationCenter.defaultCenter postNotificationName:LRGUIDuoLaptopActiveDidChangeNotification
+                                                          object:self
+                                                        userInfo:@{@"active":@(active)}];
+    }
+}
 - (void)applyDuoFoldGeometry{
     if(!_surface)return;
     CGRect converted=(_duoFoldActive&&!CGRectIsEmpty(_duoDivisionRect))?[self.view convertRect:_duoDivisionRect toView:_surface]:CGRectZero;
@@ -2563,30 +2588,27 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     _surface.duoDivisionRect=converted;
     [_surface setNeedsLayout];
 }
-- (void)updateDuoFoldActive:(BOOL)active divisionRect:(CGRect)division hingeOpen:(BOOL)hingeOpen verticalEdge:(NSInteger)verticalEdge{
+- (BOOL)updateDuoFoldActive:(BOOL)active divisionRect:(CGRect)division hingeOpen:(BOOL)hingeOpen verticalEdge:(NSInteger)verticalEdge{
     if(!NSThread.isMainThread){
         __weak typeof(self) weak=self;
         dispatch_async(dispatch_get_main_queue(),^{[weak updateDuoFoldActive:active divisionRect:division hingeOpen:hingeOpen verticalEdge:verticalEdge];});
-        return;
+        return NO;
     }
     BOOL changed=active!=_duoFoldActive||hingeOpen!=_duoHingeOpen||verticalEdge!=_duoVerticalEdge||!CGRectEqualToRect(division,_duoDivisionRect);
-    if(!changed)return;
+    if(!changed)return self.duoLaptopActive;
     BOOL foldToggled=active!=_duoFoldActive;
     _duoFoldActive=active;_duoDivisionRect=division;_duoHingeOpen=hingeOpen;_duoVerticalEdge=verticalEdge;
-    if(_desktopMode&&self.isViewLoaded&&_normalStackConstraints&&_duoStackConstraints){
-        [NSLayoutConstraint deactivateConstraints:active?_normalStackConstraints:_duoStackConstraints];
-        [NSLayoutConstraint activateConstraints:active?_duoStackConstraints:_normalStackConstraints];
-        [self.view setNeedsLayout];
-        [self.view layoutIfNeeded];
-    }
     [self applyDuoFoldGeometry];
+    if(self.isViewLoaded&&!CGRectIsEmpty(_surface.bounds))[_surface layoutIfNeeded];
+    [self syncDuoLaptopActivation];
     if(foldToggled){
         // Non-destructive viewport adaptation: keep the running RFB/X11 session intact.
         [_surface fitViewport];
         self.directScanoutForceFull=YES;
         if(_client)[_client requestFullUpdate];
-        [LRRuntimeBridge logCategory:@"DUO_FOLD" event:[NSString stringWithFormat:@"laptop-fold=%d hinge-open=%d vertical-edge=%ld division=%.0f,%.0f %.0fx%.0f",active,hingeOpen,(long)verticalEdge,division.origin.x,division.origin.y,division.size.width,division.size.height]];
+        [LRRuntimeBridge logCategory:@"DUO_FOLD" event:[NSString stringWithFormat:@"laptop-fold=%d laptop-active=%d hinge-open=%d vertical-edge=%ld division=%.0f,%.0f %.0fx%.0f",active,self.duoLaptopActive,hingeOpen,(long)verticalEdge,division.origin.x,division.origin.y,division.size.width,division.size.height]];
     }
+    return self.duoLaptopActive;
 }
 - (void)viewDidLayoutSubviews{
     [super viewDidLayoutSubviews];

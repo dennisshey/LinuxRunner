@@ -26,9 +26,12 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)buildDesktopReport:(void (^)(NSString *text))completion;
 /// Pointer sources seen (UIKit touches by type, hover, scroll, GCMouse), pointer mode and event-to-send latency.
 + (NSDictionary *)latestInputDiagnostics;
+/// Whether the Duo half-folded laptop layout is currently active on the display surface.
+@property(nonatomic, readonly) BOOL duoLaptopActive;
 /// iPhone Duo fold state (iOS 27.1+): updates layout without dropping the session.
 /// verticalEdge: 0 = none, 1 = leading, 2 = trailing.
-- (void)updateDuoFoldActive:(BOOL)active
+/// Returns whether the Duo laptop layout is currently active.
+- (BOOL)updateDuoFoldActive:(BOOL)active
                divisionRect:(CGRect)division
                   hingeOpen:(BOOL)hingeOpen
                verticalEdge:(NSInteger)verticalEdge;
@@ -36,4 +39,5 @@ NS_ASSUME_NONNULL_BEGIN
 /// Session graphics default (Settings): mesa, mesa-metal-resident, or mesa-metal-verify.
 extern NSString *const LRGraphicsModeDefaultsKey;
 extern NSString *const LRExternalDisplayEnabledKey;
+extern NSNotificationName const LRGUIDuoLaptopActiveDidChangeNotification;
 NS_ASSUME_NONNULL_END

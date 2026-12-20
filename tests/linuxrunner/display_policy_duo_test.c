@@ -192,6 +192,27 @@ static void test_duo_laptop_layout(void) {
     lr_rect vertical = {410.0, 0.0, 20.0, 900.0};
     assert(!lr_duo_compute_laptop_layout(840.0, 900.0, 0, 0, 0, 0, 1600, 900, vertical, false, &layout));
     assert(!lr_duo_compute_laptop_layout(840.0, 900.0, NAN, 0, 0, 0, 1600, 900, division, false, &layout));
+
+    // Fold detection alone must not drive keyboard avoidance: geometry can pass
+    // lr_duo_is_laptop_fold while lr_duo_compute_laptop_layout rejects it and falls
+    // back to normal layout.
+    // 1) Deck too short (840x900, division {0,820,840,20}, safe_bottom 20 -> deck_h 34 < 44).
+    lr_rect low_division = {0.0, 820.0, 840.0, 20.0};
+    assert(lr_duo_is_laptop_fold(840.0, 900.0, true, low_division));
+    assert(!lr_duo_compute_laptop_layout(840.0, 900.0, 0.0, 20.0, 0.0, 0.0,
+                                         2520, 1288, low_division, false, &layout));
+    assert(!lr_duo_compute_laptop_layout(840.0, 900.0, 0.0, 20.0, 0.0, 0.0,
+                                         2520, 1288, low_division, true, &layout));
+
+    // 2) Top region too short (top_h < 60): both large safe_top and short container.
+    lr_rect high_division = {0.0, 240.0, 840.0, 20.0};
+    assert(lr_duo_is_laptop_fold(840.0, 900.0, true, high_division));
+    assert(!lr_duo_compute_laptop_layout(840.0, 900.0, 180.0, 20.0, 0.0, 0.0,
+                                         2520, 1288, high_division, false, &layout));
+    lr_rect short_top_division = {0.0, 62.0, 840.0, 20.0};
+    assert(lr_duo_is_laptop_fold(840.0, 240.0, true, short_top_division));
+    assert(!lr_duo_compute_laptop_layout(840.0, 240.0, 0.0, 0.0, 0.0, 0.0,
+                                         2520, 1288, short_top_division, false, &layout));
 }
 
 int main(void) {

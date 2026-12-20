@@ -33,6 +33,7 @@ private struct DuoFoldReaderView: View {
     @State private var hingeOpen = false
     @State private var hingeStatus: DeviceHinge.Status?
     @State private var isFolded = false
+    @State private var isDuoLaptopActive = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -47,11 +48,17 @@ private struct DuoFoldReaderView: View {
             NativeController(controller: controller)
                 .onChange(of: snapshot, initial: true) { _, next in
                     isFolded = next.active
-                    Self.deliver(next, to: controller)
+                    isDuoLaptopActive = Self.deliver(next, to: controller)
                 }
         }
-        .ignoresSafeArea(.keyboard, edges: isFolded ? .all : [])
+        .ignoresSafeArea(.keyboard, edges: isDuoLaptopActive ? .all : [])
         .modifier(DuoUnderVerticalBar(isOn: hingeOpen && !isFolded))
+        .onReceive(NotificationCenter.default.publisher(
+            for: Notification.Name("LRGUIDuoLaptopActiveDidChangeNotification"),
+            object: Self.guiController(from: controller)
+        )) { _ in
+            isDuoLaptopActive = Self.guiController(from: controller)?.duoLaptopActive ?? false
+        }
         .onHingeChange { _, new in
             guard let hinge = new.hinge, hinge.status != hingeStatus else { return }
             hingeStatus = hinge.status
@@ -82,16 +89,19 @@ private struct DuoFoldReaderView: View {
         return 0
     }
 
-    private static func deliver(_ snapshot: DuoFoldSnapshot, to controller: UIViewController) {
-        let gui: LRGUIViewController?
+    private static func guiController(from controller: UIViewController) -> LRGUIViewController? {
         if let direct = controller as? LRGUIViewController {
-            gui = direct
+            return direct
         } else if let nav = controller as? UINavigationController {
-            gui = nav.viewControllers.first as? LRGUIViewController
+            return nav.viewControllers.first as? LRGUIViewController
         } else {
-            gui = nil
+            return nil
         }
-        gui?.updateDuoFoldActive(
+    }
+
+    private static func deliver(_ snapshot: DuoFoldSnapshot, to controller: UIViewController) -> Bool {
+        guard let gui = guiController(from: controller) else { return false }
+        return gui.updateDuoFoldActive(
             snapshot.active,
             divisionRect: snapshot.division,
             hingeOpen: snapshot.hingeOpen,

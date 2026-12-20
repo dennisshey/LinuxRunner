@@ -918,7 +918,18 @@ extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
     if(self.requiresPreparedJITRegion&&!self.debuggerAttached)return;
     NSString *why=nil;[self activateJIT:&why];
 }
++ (void)migrateDesktopResolutionToFitRetina {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    if([d boolForKey:@"lr_migrated_fit_retina_default_v1"])return;
+    if([d boolForKey:@"LinuxRunnerDesktop.landscapeDefault.v1"]){
+        for(NSString *key in d.dictionaryRepresentation.allKeys)
+            if([key hasPrefix:@"LinuxRunnerDesktop.resolution."]&&[d integerForKey:key]==3)
+                [d setInteger:4 forKey:key];
+    }
+    [d setBool:YES forKey:@"lr_migrated_fit_retina_default_v1"];
+}
 + (NSInteger)desktopResolutionIndex {
+    [self migrateDesktopResolutionToFitRetina];
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     NSString *key=[@"LinuxRunnerDesktop.resolution." stringByAppendingString:self.activeRootName];
     id saved=[d objectForKey:key];
@@ -944,6 +955,7 @@ extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
     return choice?[choice boolValue]:(self.activeEnvironmentIsSteamOS&&self.virglActive&&UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad);
 }
 + (void)prepareExecutionBackendAtLaunch {
+    [self migrateDesktopResolutionToFitRetina];
     static dispatch_once_t observe;
     dispatch_once(&observe,^{[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){[LRRuntimeBridge retryJITWhenAuthorized];}];});
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
