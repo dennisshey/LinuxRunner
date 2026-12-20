@@ -346,6 +346,7 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void);
 @property LRPortraitTouchpadView *portraitPad;
 @property BOOL softwareKeyboardVisible,portraitPadActive;
 @property CGFloat softwareKeyboardHeight;
+@property CGRect softwareKeyboardFrameInWindow;
 @property NSUInteger hintGeneration;
 @property BOOL pointerEverSent;
 @property LRCursorOverlay *cursor;
@@ -486,18 +487,32 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     [_inputObservers addObject:[NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillChangeFrameNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
         typeof(self) self=weakSelf;if(!self||!self.window)return;
         CGRect end=[n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-        CGRect screen=self.window.screen.bounds;
-        CGFloat overlap=CGRectGetHeight(CGRectIntersection(end,screen));
-        BOOL visible=overlap>80;
-        [self setSoftwareKeyboardVisible:visible height:visible?overlap:0 animated:[n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]];
+        CGRect endInWindow=[self.window convertRect:end fromWindow:nil];
+        CGRect windowHit=CGRectIntersection(endInWindow,self.window.bounds);
+        BOOL visible=!CGRectIsNull(windowHit)&&CGRectGetHeight(windowHit)>80;
+        [self setSoftwareKeyboardVisible:visible frameInWindow:endInWindow animated:[n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]];
     }]];
     [_inputObservers addObject:[NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillHideNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
-        [weakSelf setSoftwareKeyboardVisible:NO height:0 animated:[n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]];
+        [weakSelf setSoftwareKeyboardVisible:NO frameInWindow:CGRectZero animated:[n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]];
     }]];
 }
-- (void)setSoftwareKeyboardVisible:(BOOL)visible height:(CGFloat)height animated:(double)duration{
-    if(_softwareKeyboardVisible==visible&&fabs(_softwareKeyboardHeight-height)<1)return;
-    _softwareKeyboardVisible=visible;_softwareKeyboardHeight=height;[self setNeedsLayout];
+- (CGFloat)softwareKeyboardOverlapInSelf{
+    if(!_softwareKeyboardVisible||!self.window||CGRectIsEmpty(_softwareKeyboardFrameInWindow))return 0;
+    CGRect selfInWindow=[self convertRect:self.bounds toView:nil];
+    CGRect hit=CGRectIntersection(_softwareKeyboardFrameInWindow,selfInWindow);
+    if(CGRectIsNull(hit))return 0;
+    CGFloat overlap=CGRectGetHeight(hit);
+    return overlap>1?overlap:0;
+}
+- (void)setSoftwareKeyboardVisible:(BOOL)visible frameInWindow:(CGRect)frame animated:(double)duration{
+    CGRect nextFrame=visible?frame:CGRectZero;
+    CGFloat nextHeight=0;
+    if(visible&&self.window&&!CGRectIsEmpty(nextFrame)){
+        CGRect hit=CGRectIntersection(nextFrame,[self convertRect:self.bounds toView:nil]);
+        if(!CGRectIsNull(hit)){CGFloat h=CGRectGetHeight(hit);nextHeight=h>1?h:0;}
+    }
+    if(_softwareKeyboardVisible==visible&&CGRectEqualToRect(_softwareKeyboardFrameInWindow,nextFrame)&&fabs(_softwareKeyboardHeight-nextHeight)<1)return;
+    _softwareKeyboardVisible=visible;_softwareKeyboardFrameInWindow=nextFrame;_softwareKeyboardHeight=nextHeight;[self setNeedsLayout];
     [UIView animateWithDuration:MAX(.15,duration) delay:0 options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction animations:^{[self layoutIfNeeded];} completion:nil];
 }
 - (BOOL)portraitTouchpadEnabled{
@@ -630,6 +645,7 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     CGFloat inset=MAX(8,self.safeAreaInsets.right+8);
     _touchpadHelp.frame=CGRectMake(self.bounds.size.width-inset-36,MAX(8,self.safeAreaInsets.top+8),36,36);
     UIEdgeInsets safe=self.safeAreaInsets;
+    _softwareKeyboardHeight=[self softwareKeyboardOverlapInSelf];
     CGFloat W=self.bounds.size.width,H=self.bounds.size.height;
     lr_duo_laptop_layout duo;
     lr_rect division={_duoDivisionRect.origin.x,_duoDivisionRect.origin.y,_duoDivisionRect.size.width,_duoDivisionRect.size.height};
@@ -1239,11 +1255,14 @@ extern int lr_drm_scanout_copy(void *dst, size_t capacity, uint64_t serial, stru
 @property NSInteger duoVerticalEdge;
 @property NSTimer *resizeDebounceTimer;
 @property uint16_t lastRequestedResizeWidth,lastRequestedResizeHeight;
+@property CFTimeInterval lastRequestedResizeTime;
+@property uint64_t resizeRequestSeq;
 @property CGSize lastObservedViewportSize;
 - (void)updateStorageActivity;
 - (void)syncDuoLaptopActivation;
 - (void)scheduleDynamicDesktopResize;
 - (void)cancelPendingDynamicResize;
+- (void)resetLastRequestedResize;
 @end
 enum { LRStartIdle, LRStartChecking, LRStartRepairing, LRStartSession, LRStartFailed };
 // ---- External display (second screen) ----------------------------------
@@ -2120,7 +2139,8 @@ static NSString *LRSessionGraphicsMode(void){
         if(afd>=0&&!bind(afd,(struct sockaddr *)&a2,sizeof a2)&&!getsockname(afd,(struct sockaddr *)&a2,&l2)&&ntohs(a2.sin_port)!=port)_audioPort=ntohs(a2.sin_port);if(afd>=0)close(afd);}
     if(_desktopMode)_resolution.selectedSegmentIndex=LRRuntimeBridge.desktopResolutionIndex;
     [self cancelPendingDynamicResize];
-    _lastRequestedResizeWidth=0;_lastRequestedResizeHeight=0;
+    [self resetLastRequestedResize];
+    _resizeRequestSeq=0;
     NSString *geometry=_desktopMode&&_resolution.selectedSegmentIndex==4?[self fitScreenGeometry]:@[@"640x480",@"800x600",@"1024x768",@"960x540"][_resolution.selectedSegmentIndex];
     unsigned gw=0,gh=0;if(sscanf(geometry.UTF8String,"%ux%u",&gw,&gh)==2)[LRRuntimeBridge setDesktopDisplayWidth:gw height:gh];   // KMS compositors use exactly this size
     NSInteger hidpiScale=[LRRuntimeBridge resolvedDesktopHiDPIScaleForNativeScale:[self fitTargetNativeScale] width:gw height:gh];
@@ -2254,6 +2274,10 @@ static NSString *DesktopDegradedNotice(NSString *state){
 - (NSString *)fitScreenGeometry{
     return [self fitScreenGeometryForSize:[self desktopTargetViewportSize]];
 }
+static const CFTimeInterval LRResizeRequestExpirySeconds=2.5;
+- (void)resetLastRequestedResize{
+    _lastRequestedResizeWidth=0;_lastRequestedResizeHeight=0;_lastRequestedResizeTime=0;
+}
 - (void)cancelPendingDynamicResize{
     [_resizeDebounceTimer invalidate];
     _resizeDebounceTimer=nil;
@@ -2284,21 +2308,23 @@ static NSString *DesktopDegradedNotice(NSString *state){
     [self computeFitWidth:&targetW height:&targetH forSize:viewport];
     uint16_t curW=_surface.pixelWidth,curH=_surface.pixelHeight;
     if(!lr_desktop_resize_needed(curW,curH,targetW,targetH))return;
-    if(targetW==_lastRequestedResizeWidth&&targetH==_lastRequestedResizeHeight)return;
-    _lastRequestedResizeWidth=targetW;_lastRequestedResizeHeight=targetH;
+    CFTimeInterval now=CACurrentMediaTime();
+    if(targetW==_lastRequestedResizeWidth&&targetH==_lastRequestedResizeHeight&&
+       _lastRequestedResizeTime>0&&(now-_lastRequestedResizeTime)<LRResizeRequestExpirySeconds)return;
+    _lastRequestedResizeWidth=targetW;_lastRequestedResizeHeight=targetH;_lastRequestedResizeTime=now;
     [LRRuntimeBridge setDesktopDisplayWidth:targetW height:targetH];
     NSString *geometry=[NSString stringWithFormat:@"%ux%u",targetW,targetH];
     [geometry writeToURL:[_sessionURL URLByAppendingPathComponent:@"geometry"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     NSString *sessionDir=[NSString stringWithFormat:@"/home/mobile/Downloads/%@/%@",LRGUIFolder,_sessionURL.lastPathComponent];
     NSString *resizeScript=[NSString stringWithFormat:@"/home/mobile/Downloads/%@/resize-display.sh",LRGUIFolder];
     NSString *command=[NSString stringWithFormat:@"#!/bin/sh\nexec /bin/sh %@ %@ %u %u\n",ShellQuote(resizeScript),ShellQuote(sessionDir),targetW,targetH];
-    NSString *name=[NSString stringWithFormat:@"resize-%@.sh",NSUUID.UUID.UUIDString.lowercaseString];
+    NSString *name=[NSString stringWithFormat:@"resize-%08llu-%@.sh",(unsigned long long)++_resizeRequestSeq,NSUUID.UUID.UUIDString.lowercaseString];
     NSString *guestPath=[NSString stringWithFormat:@"%@/requests/%@",sessionDir,name];
     NSString *user=_sessionGuestUser?:@"root";
     NSError *error=nil;
     if(![LRRuntimeBridge writeDesktopRequest:[command dataUsingEncoding:NSUTF8StringEncoding] guestPath:[guestPath stringByAppendingString:@".pending"] user:user error:&error]||
        ![LRRuntimeBridge publishDesktopRequest:guestPath user:user error:&error]){
-        _lastRequestedResizeWidth=0;_lastRequestedResizeHeight=0;
+        [self resetLastRequestedResize];
         [LRRuntimeBridge logCategory:@"GUI_RESIZE" event:[NSString stringWithFormat:@"request-failed target=%ux%u error=%@",targetW,targetH,error.localizedDescription?:@"unknown"]];
         return;
     }
@@ -2382,10 +2408,9 @@ static NSString *DesktopDegradedNotice(NSString *state){
     NSData *patch=LRFramebufferPatch(_pendingFrame,w,h,damage);
     _pendingDamage=(LRFrameDamage){0};_presentationPatchBytes+=patch.length;[_frameLock unlock];
     if(patch&&damage.width&&damage.height){
-        BOOL frameResized=(w!=_surface.pixelWidth||h!=_surface.pixelHeight);
         double submitted=received?LRGUIClock():0;[_surface presentPatch:patch width:w height:h damage:damage];[_surface noteFramePresented];
-        if(frameResized&&w==_lastRequestedResizeWidth&&h==_lastRequestedResizeHeight){
-            _lastRequestedResizeWidth=0;_lastRequestedResizeHeight=0;
+        if(w==_lastRequestedResizeWidth&&h==_lastRequestedResizeHeight){
+            [self resetLastRequestedResize];
         }
         // Readiness depends on authenticated X11 component windows and actual
         // frame submission, never the wallpaper color or sampled pixel values.
@@ -2403,6 +2428,7 @@ static NSString *DesktopDegradedNotice(NSString *state){
 }
 - (void)attachViewerWithPort:(uint16_t)port password:(NSString *)password{
     if(_client)return;
+    [self resetLastRequestedResize];
     _desktopPainted=NO;_inputVerified=0;_inputChecks=0;_inputProbeAt=0;[_surface clearFrame];[_surface configurePresentation];_traceFirstUpdate=NO;
     if(_desktopMode){[LRRuntimeBridge desktopTrace:@"11 viewer" result:@"ok" detail:[NSString stringWithFormat:@"RFB client created port=%u",port]];
         [LRRuntimeBridge desktopTrace:@"12 renderer" result:_surface?@"ok":@"fail" detail:[NSString stringWithFormat:@"surface=%d metal=%d hidden=%d in-window=%d size=%.0fx%.0f",_surface!=nil,_surface.metal!=nil,_surface.hidden,_surface.window!=nil,_surface.bounds.size.width,_surface.bounds.size.height]];}
@@ -2520,7 +2546,7 @@ static NSString *DesktopDegradedNotice(NSString *state){
     if(_sessionURL)[[NSData data] writeToURL:[_sessionURL URLByAppendingPathComponent:@"stop"] atomically:YES];
     [self stopDirectScanout];
     [self cancelPendingDynamicResize];
-    _lastRequestedResizeWidth=0;_lastRequestedResizeHeight=0;
+    [self resetLastRequestedResize];
     [_surface releaseInput];[self resetModifierButtons];[_client stop];_client.frameHandler=nil;_client.damageFrameHandler=nil;_client.patchFrameHandler=nil;_client.statusHandler=nil;_client.cutTextHandler=nil;_client.cursorHandler=nil;_client.pointerPositionHandler=nil;[_surface setCursorShape:nil width:0 height:0 hotX:0 hotY:0];_client=nil;_surface.client=nil;
     [self updateStorageActivity];
     [_metricsTimer invalidate];_metricsTimer=nil;
@@ -2769,6 +2795,7 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
 - (void)detachViewer{
     [self stopDirectScanout];
     [self cancelPendingDynamicResize];
+    [self resetLastRequestedResize];
     [_surface releaseInput];[self resetModifierButtons];[_surface resignFirstResponder];
     _client.frameHandler=nil;_client.damageFrameHandler=nil;_client.patchFrameHandler=nil;_client.statusHandler=nil;_client.cutTextHandler=nil;_client.cursorHandler=nil;_client.pointerPositionHandler=nil;[_surface setCursorShape:nil width:0 height:0 hotX:0 hotY:0];[_client stop];_client=nil;_surface.client=nil;
     [self updateStorageActivity];

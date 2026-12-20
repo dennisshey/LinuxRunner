@@ -6,14 +6,11 @@ session=${1:-}
 width=${2:-}
 height=${3:-}
 case "$width:$height" in ''|*[!0-9:]*|:*) echo 'GUI_RESIZE: invalid dimensions'; exit 2;; esac
-if [ "$width" -lt 320 ] || [ "$width" -gt 2560 ] || [ "$height" -lt 240 ] || [ "$height" -gt 1600 ] ||
+if [ "$width" -lt 240 ] || [ "$width" -gt 2560 ] || [ "$height" -lt 240 ] || [ "$height" -gt 1600 ] ||
+    { [ "$width" -lt 320 ] && [ "$height" -lt 320 ]; } ||
     [ $((width % 2)) -ne 0 ] || [ $((height % 2)) -ne 0 ]; then
     echo "GUI_RESIZE: out-of-range dimensions ${width}x${height}"
     exit 2
-fi
-if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
-    hyprctl keyword monitor "Virtual-1,${width}x${height}@60,0x0,1" >/dev/null 2>&1 &&
-        echo "GUI_RESIZE: applied backend=hyprland geometry=${width}x${height}" && exit 0
 fi
 if [ -n "${DISPLAY:-}" ] && command -v xrandr >/dev/null 2>&1; then
     backend=
@@ -27,7 +24,7 @@ if [ -n "${DISPLAY:-}" ] && command -v xrandr >/dev/null 2>&1; then
     output=$(xrandr --query 2>/dev/null | awk '$2 == "connected" { print $1; exit }')
     if [ -z "$output" ]; then
         echo "GUI_RESIZE: no connected RandR output for ${width}x${height}"
-        exit 0
+        exit 1
     fi
     if xrandr --output "$output" --mode "${width}x${height}" 2>/dev/null; then
         echo "GUI_RESIZE: applied backend=xrandr output=$output geometry=${width}x${height}"
@@ -44,12 +41,15 @@ if [ -n "${DISPLAY:-}" ] && command -v xrandr >/dev/null 2>&1; then
         exit 0
     fi
     echo "GUI_RESIZE: failed backend=xrandr output=$output geometry=${width}x${height}"
-    exit 0
+    exit 1
 fi
 if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v kscreen-doctor >/dev/null 2>&1; then
     if kscreen-doctor "output.Virtual-LinuxRunner.mode.${width}x${height}@60" 2>/dev/null; then
         echo "GUI_RESIZE: applied backend=kscreen geometry=${width}x${height}"
         exit 0
     fi
+    echo "GUI_RESIZE: failed backend=kscreen geometry=${width}x${height}"
+    exit 1
 fi
 echo "GUI_RESIZE: unsupported backend geometry=${width}x${height}"
+exit 1

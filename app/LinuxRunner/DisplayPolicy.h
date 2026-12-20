@@ -159,8 +159,11 @@ static inline void lr_desktop_viewport_geometry(double w, double h, double nativ
     unsigned uh = (unsigned)llround(fit_h / 8.0) * 8u;
     unsigned cap_w = ((unsigned)max_w / 8u) * 8u;
     unsigned cap_h = ((unsigned)max_h / 8u) * 8u;
-    if (uw < LR_FIT_MIN_WIDTH) uw = LR_FIT_MIN_WIDTH;
-    if (uh < LR_FIT_MIN_HEIGHT) uh = LR_FIT_MIN_HEIGHT;
+    bool portrait = w < h;
+    unsigned min_w = portrait ? LR_FIT_MIN_HEIGHT : LR_FIT_MIN_WIDTH;
+    unsigned min_h = portrait ? LR_FIT_MIN_WIDTH : LR_FIT_MIN_HEIGHT;
+    if (uw < min_w) uw = min_w;
+    if (uh < min_h) uh = min_h;
     if (uw > cap_w) uw = cap_w;
     if (uh > cap_h) uh = cap_h;
     *width = (uint16_t)uw;
@@ -170,7 +173,9 @@ static inline void lr_desktop_viewport_geometry(double w, double h, double nativ
 #define LR_RESIZE_TOLERANCE_PX 8
 static inline bool lr_desktop_resize_needed(uint16_t cur_w, uint16_t cur_h,
                                             uint16_t target_w, uint16_t target_h) {
-    if (target_w < LR_FIT_MIN_WIDTH || target_h < LR_FIT_MIN_HEIGHT ||
+    uint16_t min_w = target_w < target_h ? LR_FIT_MIN_HEIGHT : LR_FIT_MIN_WIDTH;
+    uint16_t min_h = target_w < target_h ? LR_FIT_MIN_WIDTH : LR_FIT_MIN_HEIGHT;
+    if (target_w < min_w || target_h < min_h ||
         target_w > LR_FIT_HW_MAX_WIDTH || target_h > LR_FIT_HW_MAX_HEIGHT)
         return false;
     if ((target_w & 1u) || (target_h & 1u))

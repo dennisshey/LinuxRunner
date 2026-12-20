@@ -314,9 +314,18 @@ static void test_viewport_dynamic_resolution(void) {
     lr_desktop_viewport_geometry(840.0, 900.0, 3.0, true, &w, &h);
     assert(w == 1496 && h == 1600);
 
-    // Minimum clamping, extreme overflow, and invalid inputs.
+    // Minimum clamping (orientation-preserving: 320x240 landscape, 240x320 portrait),
+    // extreme overflow, and invalid inputs.
     lr_desktop_viewport_geometry(100.0, 50.0, 1.0, true, &w, &h);
     assert(w == 320 && h == 240);
+    lr_desktop_viewport_geometry(50.0, 100.0, 1.0, true, &w, &h);
+    assert(w == 240 && h == 320);
+    lr_desktop_viewport_geometry(100.0, 200.0, 1.0, false, &w, &h);
+    assert(w == 240 && h == 320);
+    lr_desktop_viewport_geometry(200.0, 300.0, 1.0, true, &w, &h);
+    assert(w == 240 && h == 320);
+    lr_desktop_viewport_geometry(1.0, 1e308, 3.0, true, &w, &h);
+    assert(w == 240 && h == 1600);
     lr_desktop_viewport_geometry(1e308, 1.0, 3.0, true, &w, &h);
     assert(w == 2560 && h == 240);
     lr_desktop_viewport_geometry(0.0, 400.0, 3.0, true, &w, &h);
@@ -340,7 +349,10 @@ static void test_dynamic_resize_policy(void) {
     // Invalid or odd target dimensions rejected.
     assert(!lr_desktop_resize_needed(960, 540, 2568, 1200));
     assert(!lr_desktop_resize_needed(960, 540, 1200, 1608));
+    assert(lr_desktop_resize_needed(960, 540, 240, 320));
     assert(!lr_desktop_resize_needed(960, 540, 300, 240));
+    assert(!lr_desktop_resize_needed(960, 540, 240, 300));
+    assert(!lr_desktop_resize_needed(960, 540, 224, 320));
     assert(!lr_desktop_resize_needed(960, 540, 1001, 600));
     assert(!lr_desktop_resize_needed(960, 540, 1000, 601));
 }

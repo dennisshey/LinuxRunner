@@ -76,7 +76,7 @@ DESKTOP
  { printf 'XDG_RUNTIME_DIR=%s\n' "$XDG_RUNTIME_DIR"; printf 'DBUS_SESSION_BUS_ADDRESS=%s\n' "$DBUS_SESSION_BUS_ADDRESS"; printf 'WAYLAND_DISPLAY=%s/%s\n' "$XDG_RUNTIME_DIR" "$WAYLAND_DISPLAY"; } > "$envdir/desktop.env.new"
  mv "$envdir/desktop.env.new" "$envdir/desktop.env"
  mkdir -p "$session/requests"
- i=0 ready=0
+ i=0 ready=0 resize_pid=
  while [ ! -e "$session/stop" ]; do
   kill -0 "$bridge" 2>/dev/null && kill -0 "$shell" 2>/dev/null || { echo 'PLASMA_SESSION: required desktop component exited'; exit 6; }
   if [ "$ready" = 0 ] && grep -q 'PLASMA_BRIDGE: frame-presented' "$session/display.log" && grep -q 'LR_KWIN_EIS: absolute pointer ready' "$session/display.log" && grep -q 'LR_KWIN_EIS: keysym input ready' "$session/display.log"; then
@@ -92,11 +92,32 @@ DESKTOP
    ) &
   fi
   i=$((i+1)); [ "$ready" = 1 ] || [ "$i" -lt 240 ] || { echo 'PLASMA_SESSION: frame/input initialization deadline exceeded'; exit 6; }
-  for request in "$session"/requests/launch-*.sh "$session"/requests/resize-*.sh; do
+  for request in "$session"/requests/launch-*.sh; do
    [ -f "$request" ] && [ ! -L "$request" ] || continue
    name=${request##*/}; mv "$request" "$request.running"
    (code=0; /bin/sh "$request.running" >> "$session/application.log" 2>&1 || code=$?; printf '%s\n' "$code" > "$session/requests/$name.result"; rm -f "$request.running") &
   done
+  if [ -n "$resize_pid" ] && ! kill -0 "$resize_pid" 2>/dev/null; then
+   wait "$resize_pid" 2>/dev/null || true
+   resize_pid=
+  fi
+  for request in "$session"/requests/resize-*.sh; do
+   [ -f "$request" ] && [ ! -L "$request" ] || continue
+   if [ -f "$session/requests/.resize-pending.name" ]; then
+    prev_name=$(cat "$session/requests/.resize-pending.name" 2>/dev/null || true)
+    [ -z "$prev_name" ] || printf '0\n' > "$session/requests/$prev_name.result"
+   fi
+   name=${request##*/}
+   mv "$request" "$session/requests/.resize-pending.sh"
+   printf '%s\n' "$name" > "$session/requests/.resize-pending.name"
+  done
+  if [ -z "$resize_pid" ] && [ -f "$session/requests/.resize-pending.sh" ]; then
+   resize_name=$(cat "$session/requests/.resize-pending.name" 2>/dev/null || echo resize)
+   rm -f "$session/requests/.resize-pending.name"
+   mv "$session/requests/.resize-pending.sh" "$session/requests/.resize-active.sh"
+   (code=0; /bin/sh "$session/requests/.resize-active.sh" >> "$session/application.log" 2>&1 || code=$?; printf '%s\n' "$code" > "$session/requests/$resize_name.result"; rm -f "$session/requests/.resize-active.sh") &
+   resize_pid=$!
+  fi
   sleep .5
  done
  exit 0
@@ -109,7 +130,7 @@ done
 geometry=$(cat "$session/geometry")
 case "$geometry" in ''|*[!0-9x]*|x*|*x|*x*x*) exit 2;; esac
 LR_PLASMA_WIDTH=${geometry%x*}; LR_PLASMA_HEIGHT=${geometry#*x}
-[ "$LR_PLASMA_WIDTH" -ge 320 ] && [ "$LR_PLASMA_WIDTH" -le 2560 ] && [ "$LR_PLASMA_HEIGHT" -ge 240 ] && [ "$LR_PLASMA_HEIGHT" -le 1600 ] && [ $((LR_PLASMA_WIDTH % 2)) -eq 0 ] && [ $((LR_PLASMA_HEIGHT % 2)) -eq 0 ] || exit 2
+[ "$LR_PLASMA_WIDTH" -ge 240 ] && [ "$LR_PLASMA_WIDTH" -le 2560 ] && [ "$LR_PLASMA_HEIGHT" -ge 240 ] && [ "$LR_PLASMA_HEIGHT" -le 1600 ] && { [ "$LR_PLASMA_WIDTH" -ge 320 ] || [ "$LR_PLASMA_HEIGHT" -ge 320 ]; } && [ $((LR_PLASMA_WIDTH % 2)) -eq 0 ] && [ $((LR_PLASMA_HEIGHT % 2)) -eq 0 ] || exit 2
 runtime_dir=$(mktemp -d /tmp/lr-runtime.XXXXXXXXXX)
 chmod 700 "$runtime_dir"
 export XDG_RUNTIME_DIR="$runtime_dir" LR_PLASMA_WIDTH LR_PLASMA_HEIGHT
