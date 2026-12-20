@@ -8,6 +8,15 @@ mkdir -p "$base/config/openbox" "$base/config/lxpanel/LinuxRunner/panels" "$base
 # profiles or existing ~/.config. Publish defaults only when absent.
 put() { [ -e "$2" ] || { cp "$1" "$2.new"; chmod 600 "$2.new"; mv "$2.new" "$2"; }; }
 put desktop-openbox.xml "$base/config/openbox/rc.xml"
+# Existing installs keep the first managed rc.xml. If that stock file never
+# bound desktop right-click, replace it so the laptop trackpad can open the
+# Openbox root menu. Leave a customized rc.xml untouched.
+rc="$base/config/openbox/rc.xml"
+if [ -f "$rc" ] && ! grep -q 'context name="Root"' "$rc"; then
+    cp desktop-openbox.xml "$rc.new"
+    chmod 600 "$rc.new"
+    mv "$rc.new" "$rc"
+fi
 put desktop-panel.conf "$base/config/lxpanel/LinuxRunner/panels/panel"
 # Some distributions ship xterm.desktop rather than Debian's launcher ID, and
 # NixOS keeps launchers in the Nix profile instead of /usr/share/applications.

@@ -178,6 +178,7 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void);
         self.layer.borderWidth=1;self.layer.borderColor=[UIColor colorWithWhite:1 alpha:.12].CGColor;
         self.multipleTouchEnabled=YES;self.isAccessibilityElement=YES;
         self.accessibilityLabel=@"Desktop trackpad";
+        self.accessibilityIdentifier=@"Desktop trackpad";
         self.accessibilityHint=@"Slide to move the pointer, tap to click, double-tap and slide to drag, two fingers to scroll or tap for right click, three-finger tap for middle click.";
         self.accessibilityTraits=UIAccessibilityTraitAllowsDirectInteraction;
         _hint=[UILabel new];_hint.numberOfLines=0;_hint.textAlignment=NSTextAlignmentCenter;_hint.adjustsFontForContentSizeCategory=YES;
@@ -368,6 +369,8 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void);
 @property BOOL duoHingeOpen;
 @property NSInteger duoVerticalEdge;
 @property(nonatomic) BOOL duoLaptopActive;
+@property NSUInteger padClickGeneration;
+@property uint8_t padClickPendingButton;
 @property(nullable,copy) void (^relativeTouchpadChanged)(BOOL enabled);
 @property CGRect duoTopRegion;
 @property(nullable) UIView *duoKeyRow;
@@ -409,6 +412,8 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void);
 - (void)fitViewport;
 - (void)actualViewport;
 - (void)releaseInput;
+- (void)cancelPendingPadClickRelease;
+- (void)flushPendingPadClickRelease;
 - (void)focusKeyboard;
 - (void)relativeMoveX:(CGFloat)x y:(CGFloat)y;
 - (void)updateCursor;
@@ -475,6 +480,9 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     };
     _portraitPad.onDragChanged=^(BOOL dragging){
         typeof(self) self=weakSelf;if(!self)return;
+        // A double-tap-and-hold drag starts while the first tap's click-up is
+        // still pending. Drop that timer so it cannot release the button mid-drag.
+        if(dragging)[self cancelPendingPadClickRelease];
         [self syncPadPointer];
         self.pointerTouchButton=dragging?1:0;
         [self sendPointerFromEventTime:CACurrentMediaTime() buttons:self.mouseButtons|self.pointerTouchButton];
@@ -544,10 +552,34 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     CGFloat shown=_image.frame.size.width;
     return (_pixelWidth&&shown>1)?(CGFloat)_pixelWidth/shown:1;
 }
+- (void)cancelPendingPadClickRelease{
+    _padClickGeneration++;
+    _padClickPendingButton=0;
+}
+- (void)flushPendingPadClickRelease{
+    if(!_padClickPendingButton)return;
+    uint8_t pending=_padClickPendingButton;
+    _padClickGeneration++;
+    _padClickPendingButton=0;
+    [self sendPointerFromEventTime:0 buttons:_mouseButtons&(uint8_t)~pending];
+}
 - (void)padClick:(uint8_t)button{
+    // Finish any still-held click before pressing again so a fast double-tap
+    // sends down, up, down, up instead of collapsing into one click.
+    [self flushPendingPadClickRelease];
     [self syncPadPointer];[self focusKeyboard];
     [self sendPointerFromEventTime:_lastTouchDown buttons:_mouseButtons|button];
-    [self sendPointerFromEventTime:0 buttons:_mouseButtons];
+    // Hold the button long enough for the guest desktop to treat it as a click.
+    // An immediate down/up pair (~2 ms) is dropped by some X11 window managers,
+    // so a two-finger trackpad tap never opens the right-click menu.
+    NSUInteger generation=++_padClickGeneration;
+    _padClickPendingButton=button;
+    __weak typeof(self) weakSelf=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.08*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+        typeof(self) self=weakSelf;if(!self||self.padClickGeneration!=generation)return;
+        self.padClickPendingButton=0;
+        [self sendPointerFromEventTime:0 buttons:self.mouseButtons];
+    });
 }
 - (void)padScrollStepsX:(int)stepsX stepsY:(int)stepsY{
     [self syncPadPointer];
@@ -881,6 +913,7 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     _sentModifiers=desired;
 }
 - (void)releaseInput{
+    [self cancelPendingPadClickRelease];
     [_portraitPad cancelActiveGesture];
     [self sendPointerFromEventTime:0 buttons:0];_stickyModifiers=0;_hardwareModifiers=0;[self syncModifiers];
     _mouseButtons=0;_pointerTouchButton=0;_pointerTouch=nil;

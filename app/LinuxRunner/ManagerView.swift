@@ -2639,7 +2639,11 @@ private struct DevicesView: View {
         input = LRRuntimeBridge.inputDiagnostics() as? [String: Any] ?? [:]
         let folders = LRRuntimeBridge.sharedFolders()
         let available = folders.filter { $0["available"] == "yes" }.count
+        #if targetEnvironment(simulator)
+        let outputs = "Simulator (host audio disabled)"
+        #else
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map { $0.portName }.joined(separator: ", ")
+        #endif
         let controllers = GCController.controllers().map { $0.vendorName ?? "Controller" }
         let keyboard = GCKeyboard.coalesced != nil, mouse = !GCMouse.mice().isEmpty
         rows = [
