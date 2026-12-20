@@ -340,6 +340,16 @@ echo "GUI_CAPTURE: shared-images=$shm_mode"
 # software renderer); x11vnc keeps the capture path chosen above.
 [ "$mode" != desktop ] || [ "$desktop_environment" != wayfire ] || shm_switch=+extension
 export XDG_SESSION_TYPE=x11
+hidpi_scale=1
+[ ! -f "$session/hidpi-scale" ] || hidpi_scale=$(cat "$session/hidpi-scale")
+case "$hidpi_scale" in 1|2) ;; *) hidpi_scale=1;; esac
+xft_dpi=$((96 * hidpi_scale))
+export GDK_SCALE="$hidpi_scale"
+export GDK_DPI_SCALE=$([ "$hidpi_scale" = 2 ] && echo 0.5 || echo 1)
+export QT_SCALE_FACTOR="$hidpi_scale"
+export QT_AUTO_SCREEN_SCALE_FACTOR=0
+export QT_FONT_DPI=96
+export LR_HIDPI_SCALE="$hidpi_scale"
 export QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-xcb}
 export QT_FORCE_STDERR_LOGGING=${QT_FORCE_STDERR_LOGGING:-1}
 export QT_WIDGETS_RHI=${QT_WIDGETS_RHI:-0} QT_QUICK_BACKEND=${QT_QUICK_BACKEND:-software}
@@ -467,8 +477,12 @@ if [ "$native_xorg" = 1 ]; then
     fi
 fi
 [ "$x_ready" = 1 ] || { echo 'GUI_SESSION: X server failed or timed out'; cat "$session/xvfb.log"; exit 4; }
-echo "GUI_SESSION: root=${LINUXRUNNER_ENVIRONMENT:-current} distribution=$distro DISPLAY=$DISPLAY geometry=${width}x${height} backend=$(cat "$session/display-backend") interpreter-baseline"
+echo "GUI_SESSION: root=${LINUXRUNNER_ENVIRONMENT:-current} distribution=$distro DISPLAY=$DISPLAY geometry=${width}x${height} hidpi_scale=$hidpi_scale xft_dpi=$xft_dpi backend=$(cat "$session/display-backend") interpreter-baseline"
 echo "GUI_SESSION: stage=x11-ready socket=/tmp/.X11-unix/X$display polls=$i"
+printf 'Xft.dpi: %s\n' "$xft_dpi" > "$session/Xresources"
+if command -v xrdb >/dev/null; then
+    xrdb -merge "$session/Xresources" 2>/dev/null || true
+fi
 lr_stage display_init "server=$(cat "$session/display-backend")"
 if [ "$mode" != desktop ]; then
 # Session-wide focus policy for all X11 clients; no app-name/key special cases.
@@ -516,7 +530,7 @@ if command -v dbus-daemon >/dev/null; then
     address=$(head -n 1 "$session/bus.address" 2>/dev/null || true)
     case "$address" in unix:*) export DBUS_SESSION_BUS_ADDRESS="$address"; echo 'GUI_SESSION: dbus_session=ready'
         if command -v dbus-update-activation-environment >/dev/null; then
-            if dbus-update-activation-environment DISPLAY XAUTHORITY XDG_RUNTIME_DIR HOME PATH DBUS_SESSION_BUS_ADDRESS; then
+            if dbus-update-activation-environment DISPLAY XAUTHORITY XDG_RUNTIME_DIR HOME PATH DBUS_SESSION_BUS_ADDRESS GDK_SCALE GDK_DPI_SCALE QT_SCALE_FACTOR QT_AUTO_SCREEN_SCALE_FACTOR QT_FONT_DPI LR_HIDPI_SCALE; then
                 echo 'GUI_SESSION: dbus_activation_environment=PASS (explicit session variables, no systemd required)'
             else echo 'GUI_SESSION: dbus_activation_environment=FAIL; inspect bus.log'; fi
             [ "$native_xorg" != 1 ] || dbus-update-activation-environment LR_GUI_NATIVE_VIRGL

@@ -34,6 +34,7 @@
 		1C1100000000000000000F06 /* BluetoothSerialView.swift */ = {isa = PBXBuildFile; fileRef = 1C1200000000000000000F06; };
 		1C1100000000000000000F05 /* LongTaskCenter.swift */ = {isa = PBXBuildFile; fileRef = 1C1200000000000000000F05; };
 		1C1100000000000000000F04 /* HomeComponents.swift */ = {isa = PBXBuildFile; fileRef = 1C1200000000000000000F04; };
+		1C1100000000000000000D01 /* DuoFoldObserver.swift */ = {isa = PBXBuildFile; fileRef = 1C1200000000000000000D01; };
 		1C1100000000000000000F77 /* ModesView.swift */ = {isa = PBXBuildFile; fileRef = 1C1200000000000000000F77; };
 		1C1100000000000000000F03 /* AppStoreView.swift */ = {isa = PBXBuildFile; fileRef = 1C1200000000000000000F03; };
 		1C1100000000000000000B03 /* SteamOSSupport.bundle */ = {isa = PBXBuildFile; fileRef = 1C1200000000000000000B03; };
@@ -586,6 +587,7 @@
 		1C1200000000000000000F06 /* BluetoothSerialView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = app/LinuxRunner/BluetoothSerialView.swift; sourceTree = SOURCE_ROOT; };
 		1C1200000000000000000F05 /* LongTaskCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = app/LinuxRunner/LongTaskCenter.swift; sourceTree = SOURCE_ROOT; };
 		1C1200000000000000000F04 /* HomeComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = app/LinuxRunner/HomeComponents.swift; sourceTree = SOURCE_ROOT; };
+		1C1200000000000000000D01 /* DuoFoldObserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = app/LinuxRunner/DuoFoldObserver.swift; sourceTree = SOURCE_ROOT; };
 		1C1200000000000000000F77 /* ModesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = app/LinuxRunner/ModesView.swift; sourceTree = SOURCE_ROOT; };
 		1C1200000000000000000F03 /* AppStoreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = app/LinuxRunner/AppStoreView.swift; sourceTree = SOURCE_ROOT; };
 		1C1200000000000000000B03 /* SteamOSSupport.bundle */ = {isa = PBXFileReference; lastKnownFileType = wrapper.cfbundle; path = app/LinuxRunner/SteamOSSupport.bundle; sourceTree = SOURCE_ROOT; };
@@ -1267,6 +1269,7 @@
 				1C1200000000000000000F06 /* BluetoothSerialView.swift */,
 				1C1200000000000000000F05 /* LongTaskCenter.swift */,
 				1C1200000000000000000F04 /* HomeComponents.swift */,
+				1C1200000000000000000D01 /* DuoFoldObserver.swift */,
 				1C1200000000000000000F77 /* ModesView.swift */,
 				1C1200000000000000000F03 /* AppStoreView.swift */,
 				1C1200000000000000000B03 /* SteamOSSupport.bundle */,
@@ -2667,6 +2670,7 @@
 				1C1100000000000000000F06 /* BluetoothSerialView.swift */,
 				1C1100000000000000000F05 /* LongTaskCenter.swift */,
 				1C1100000000000000000F04 /* HomeComponents.swift */,
+				1C1100000000000000000D01 /* DuoFoldObserver.swift */,
 				1C1100000000000000000F77 /* ModesView.swift */,
 				1C1100000000000000000F03 /* AppStoreView.swift */,
 				1C1100000000000000000B02 /* SteamOSInstaller.swift */,

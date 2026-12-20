@@ -209,6 +209,15 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void);
 @property BOOL dockCollapsed;          // landscape: pill folded into a small handle
 @property(nullable) UIButton *dockHandle;
 @property(nullable,copy) void (^dockVisibilityChanged)(BOOL shown);
+@property BOOL duoFoldReported;
+@property CGRect duoDivisionRect;
+@property BOOL duoHingeOpen;
+@property NSInteger duoVerticalEdge;
+@property(nonatomic) BOOL duoLaptopActive;
+@property(nullable,copy) void (^relativeTouchpadChanged)(BOOL enabled);
+@property CGRect duoTopRegion;
+@property(nullable) UIView *duoKeyRow;
+@property(nullable) UIButton *duoKeyboardButton;
 @property UIButton *touchpadHelp;
 @property NSData *patchPixels;
 @property(nonatomic,strong) UIPanGestureRecognizer *twoFingerScroll;
@@ -259,7 +268,7 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
 @implementation LRFramebufferView
 - (instancetype)init {
     if((self=[super initWithFrame:CGRectZero])){
-        _zoom=1;_inputObservers=[NSMutableArray new];self.clipsToBounds=YES;_pressedKeys=[NSMutableDictionary new];self.backgroundColor=UIColor.blackColor;_image=[UIImageView new];_image.contentMode=UIViewContentModeScaleAspectFit;_image.layer.magnificationFilter=kCAFilterNearest;
+        _zoom=1;_inputObservers=[NSMutableArray new];self.clipsToBounds=YES;_pressedKeys=[NSMutableDictionary new];self.backgroundColor=UIColor.blackColor;_image=[UIImageView new];_image.contentMode=UIViewContentModeScaleAspectFit;_image.layer.magnificationFilter=kCAFilterLinear;
         [self addSubview:_image];_cursor=[LRCursorOverlay new];[self.layer addSublayer:_cursor.layer];self.accessibilityIdentifier=@"Linux GUI surface";self.isAccessibilityElement=YES;self.accessibilityLabel=@"Linux GUI display";
         _touchpadHint=[UILabel new];_touchpadHint.hidden=YES;_touchpadHint.numberOfLines=0;_touchpadHint.textAlignment=NSTextAlignmentCenter;_touchpadHint.textColor=[UIColor.whiteColor colorWithAlphaComponent:.85];_touchpadHint.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
         _touchpadHint.text=@"External Desktop Touchpad\nSlide: move · Tap: click · Hold and slide: drag\nTwo fingers: scroll or tap to right-click\nTap the keyboard button to type.";
@@ -339,7 +348,7 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
 }
 - (void)showTouchpadHelp{
     if(_relativeTouchpad)[self showHint:_touchpadHint];
-    else if(_portraitPadActive)[self showHint:_portraitPad.hint];
+    else if(_portraitPadActive||(_duoLaptopActive&&!_portraitPad.hidden))[self showHint:_portraitPad.hint];
 }
 - (void)syncPadPointer{
     // Start from where the pointer is (a direct tap on the desktop may have moved it).
@@ -380,7 +389,8 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
 // Desktop-surface recognizers never see touches that start on the pad or on a control.
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch{
     if(g.view!=self)return YES;
-    if(_portraitPadActive&&[touch.view isDescendantOfView:_portraitPad])return NO;
+    if((_portraitPadActive||_duoLaptopActive)&&!_portraitPad.hidden&&[touch.view isDescendantOfView:_portraitPad])return NO;
+    if(_duoLaptopActive&&_duoKeyRow&&!_duoKeyRow.hidden&&[touch.view isDescendantOfView:_duoKeyRow])return NO;
     // The control pill and its handle own their touches (menus included).
     if((_dock&&[touch.view isDescendantOfView:_dock])||(_dockHandle&&[touch.view isDescendantOfView:_dockHandle]))return NO;
     for(UIView *v=touch.view;v&&v!=self;v=v.superview)if([v isKindOfClass:UIControl.class])return NO;
@@ -398,6 +408,14 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     [self setNeedsLayout];
     self.accessibilityLabel=enabled?@"External desktop touchpad":@"Linux GUI display";
     [self refreshPointerMode];
+    if(_relativeTouchpadChanged)_relativeTouchpadChanged(enabled);
+}
+- (void)setDuoLaptopActive:(BOOL)active {
+    if(_duoLaptopActive==active)return;
+    _duoLaptopActive=active;
+    if(active){_portraitPad.hint.alpha=0;[self showHint:_portraitPad.hint];}
+    if(self.isFirstResponder)[self reloadInputViews];
+    [self setNeedsLayout];
 }
 - (void)updateCursor{
     // DeX-style output: the phone is a touchpad, the pointer is on the display.
@@ -442,56 +460,89 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     _touchpadHint.frame=CGRectInset(self.bounds,16,16);
     CGFloat inset=MAX(8,self.safeAreaInsets.right+8);
     _touchpadHelp.frame=CGRectMake(self.bounds.size.width-inset-36,MAX(8,self.safeAreaInsets.top+8),36,36);
-    // Portrait: same aspect-fit desktop, top-aligned; the pad fills the space beneath.
-    lr_rect desk,pad;
-    BOOL usePad=[self portraitTouchpadEnabled]&&lr_portrait_touchpad_layout(self.bounds.size.width,self.bounds.size.height,_pixelWidth,_pixelHeight,
-        true,_softwareKeyboardVisible,_relativeTouchpad,&desk,&pad);
-    if(usePad!=_portraitPadActive){
-        _portraitPadActive=usePad;
-        if(usePad){_portraitPad.hint.alpha=0;[self showHint:_portraitPad.hint];}
-    }
-    _portraitPad.hidden=!usePad;
-    // Portrait: one connected column from the top -- desktop (aspect fit, full
-    // width), the control pill right under it, and the touchpad under that,
-    // growing to fill what is left. Landscape: the desktop fills the screen
-    // and the pill floats at the top (collapsible). DeX: pill at the bottom.
-    CGRect area=self.bounds;
     UIEdgeInsets safe=self.safeAreaInsets;
     CGFloat W=self.bounds.size.width,H=self.bounds.size.height;
-    BOOL portrait=H>W;
-    const CGFloat pillH=50,gap=10;
+    lr_duo_laptop_layout duo;
+    lr_rect division={_duoDivisionRect.origin.x,_duoDivisionRect.origin.y,_duoDivisionRect.size.width,_duoDivisionRect.size.height};
+    BOOL layoutDuo=_duoLaptopActive&&_desktopControls&&!_relativeTouchpad&&_duoFoldReported&&
+        lr_duo_compute_laptop_layout(W,H,safe.top,safe.bottom,safe.left,safe.right,_pixelWidth,_pixelHeight,division,_softwareKeyboardVisible,&duo);
+    CGRect area=self.bounds;
+    BOOL usePad=NO;
+    lr_rect desk={0},pad={0};
     BOOL pill=_dock&&_desktopControls;
-    if(portrait&&!_relativeTouchpad){
-        CGFloat top=MAX(safe.top,8)+4;
-        CGFloat dh=(_pixelWidth&&_pixelHeight)?W*_pixelHeight/_pixelWidth:W*9/16;
-        dh=MIN(dh,(H-top)*0.55);
-        area=CGRectMake(0,top,W,dh);
-        CGFloat y=top+dh+gap;
-        if(pill){CGFloat pw=MIN(W-24,360);_dock.frame=CGRectMake((W-pw)/2,y,pw,pillH);y+=pillH+gap;}
-        if(usePad){
-            CGFloat bottom=H-MAX(safe.bottom,8)-6;
-            _portraitPad.frame=CGRectMake(12,y,W-24,MAX(120,bottom-y));
+    if(layoutDuo){
+        _portraitPadActive=NO;
+        _duoTopRegion=CGRectMake(duo.top_region.x,duo.top_region.y,duo.top_region.w,duo.top_region.h);
+        area=_duoTopRegion;
+        _duoKeyRow.hidden=NO;
+        _duoKeyRow.frame=CGRectMake(duo.key_row.x,duo.key_row.y,duo.key_row.w,duo.key_row.h);
+        [self bringSubviewToFront:_duoKeyRow];
+        BOOL showTrackpad=duo.trackpad.w>0&&duo.trackpad.h>0;
+        _portraitPad.hidden=!showTrackpad;
+        if(showTrackpad){
+            _portraitPad.frame=CGRectMake(duo.trackpad.x,duo.trackpad.y,duo.trackpad.w,duo.trackpad.h);
             [self bringSubviewToFront:_portraitPad];
         }
-    } else if(pill&&_relativeTouchpad){
-        CGFloat pw=MIN(W-32,360);
-        _dock.frame=CGRectMake((W-pw)/2,H-MAX(safe.bottom,12)-pillH-6,pw,pillH);
-    } else if(pill){
-        // Landscape: a small pill with only Keyboard and Clipboard (and fold).
-        CGFloat pw=176,ph=42;
-        _dock.frame=CGRectMake((W-pw)/2,MAX(safe.top,6)+4,pw,ph);
-        _dockHandle.frame=CGRectMake((W-64)/2,MAX(safe.top,4),64,22);
+        _dock.hidden=YES;
+        _dockHandle.hidden=YES;
+        if(pill!=_dockShown){_dockShown=pill;if(_dockVisibilityChanged)_dockVisibilityChanged(pill);}
+    } else if(_duoLaptopActive){
+        _portraitPadActive=NO;
+        _duoTopRegion=CGRectZero;
+        _duoKeyRow.hidden=YES;
+        _portraitPad.hidden=YES;
+        _dock.hidden=YES;
+        _dockHandle.hidden=YES;
+        if(pill!=_dockShown){_dockShown=pill;if(_dockVisibilityChanged)_dockVisibilityChanged(pill);}
+    } else {
+        _duoTopRegion=CGRectZero;
+        _duoKeyRow.hidden=YES;
+        // Portrait: same aspect-fit desktop, top-aligned; the pad fills the space beneath.
+        usePad=[self portraitTouchpadEnabled]&&lr_portrait_touchpad_layout(W,H,_pixelWidth,_pixelHeight,
+            true,_softwareKeyboardVisible,_relativeTouchpad,&desk,&pad);
+        if(usePad!=_portraitPadActive){
+            _portraitPadActive=usePad;
+            if(usePad){_portraitPad.hint.alpha=0;[self showHint:_portraitPad.hint];}
+        }
+        _portraitPad.hidden=!usePad;
+        // Portrait: one connected column from the top -- desktop (aspect fit, full
+        // width), the control pill right under it, and the touchpad under that,
+        // growing to fill what is left. Landscape: the desktop fills the screen
+        // and the pill floats at the top (collapsible). DeX: pill at the bottom.
+        BOOL portrait=H>W;
+        const CGFloat pillH=50,gap=10;
+        if(portrait&&!_relativeTouchpad){
+            CGFloat top=MAX(safe.top,8)+4;
+            CGFloat dh=(_pixelWidth&&_pixelHeight)?W*_pixelHeight/_pixelWidth:W*9/16;
+            dh=MIN(dh,(H-top)*0.55);
+            area=CGRectMake(0,top,W,dh);
+            CGFloat y=top+dh+gap;
+            if(pill){CGFloat pw=MIN(W-24,360);_dock.frame=CGRectMake((W-pw)/2,y,pw,pillH);y+=pillH+gap;}
+            if(usePad){
+                CGFloat bottom=H-MAX(safe.bottom,8)-6;
+                _portraitPad.frame=CGRectMake(12,y,W-24,MAX(120,bottom-y));
+                [self bringSubviewToFront:_portraitPad];
+            }
+        } else if(pill&&_relativeTouchpad){
+            CGFloat pw=MIN(W-32,360);
+            _dock.frame=CGRectMake((W-pw)/2,H-MAX(safe.bottom,12)-pillH-6,pw,pillH);
+        } else if(pill){
+            // Landscape: a small pill with only Keyboard and Clipboard (and fold).
+            CGFloat pw=176,ph=42;
+            _dock.frame=CGRectMake((W-pw)/2,MAX(safe.top,6)+4,pw,ph);
+            _dockHandle.frame=CGRectMake((W-64)/2,MAX(safe.top,4),64,22);
+        }
+        BOOL landscapeFloating=pill&&!portrait&&!_relativeTouchpad;
+        BOOL showDock=pill&&!(landscapeFloating&&_dockCollapsed);
+        _dock.hidden=!showDock;
+        _dockHandle.hidden=!(landscapeFloating&&_dockCollapsed);
+        [_dock viewWithTag:LRDockFoldTag].hidden=!landscapeFloating;
+        for(UIView *v in [_dock viewWithTag:LRDockFoldTag].superview.subviews)if(v.tag==LRDockPortraitOnlyTag)v.hidden=landscapeFloating;
+        _dock.layer.cornerRadius=_dock.bounds.size.height/2;
+        if(showDock)[self bringSubviewToFront:_dock];
+        if(!_dockHandle.hidden)[self bringSubviewToFront:_dockHandle];
+        if(pill!=_dockShown){_dockShown=pill;if(_dockVisibilityChanged)_dockVisibilityChanged(pill);}
     }
-    BOOL landscapeFloating=pill&&!portrait&&!_relativeTouchpad;
-    BOOL showDock=pill&&!(landscapeFloating&&_dockCollapsed);
-    _dock.hidden=!showDock;
-    _dockHandle.hidden=!(landscapeFloating&&_dockCollapsed);
-    [_dock viewWithTag:LRDockFoldTag].hidden=!landscapeFloating;
-    for(UIView *v in [_dock viewWithTag:LRDockFoldTag].superview.subviews)if(v.tag==LRDockPortraitOnlyTag)v.hidden=landscapeFloating;
-    _dock.layer.cornerRadius=_dock.bounds.size.height/2;
-    if(showDock)[self bringSubviewToFront:_dock];
-    if(!_dockHandle.hidden)[self bringSubviewToFront:_dockHandle];
-    if(pill!=_dockShown){_dockShown=pill;if(_dockVisibilityChanged)_dockVisibilityChanged(pill);}
     CGFloat fit=(_pixelWidth&&_pixelHeight)?MIN(area.size.width/_pixelWidth,area.size.height/_pixelHeight):1;
     CGSize size=CGSizeMake(_pixelWidth*fit*_zoom,_pixelHeight*fit*_zoom);
     CGFloat limitX=MAX(0,(size.width-area.size.width)/2),limitY=MAX(0,(size.height-area.size.height)/2);
@@ -500,10 +551,10 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     _metal.frame = _image.frame;
     [self updateCursor];
     if(_keyboardButton){
-        CGFloat k=40;UIEdgeInsets safe=self.safeAreaInsets;
+        CGFloat k=40;
         // Hidden before the first frame (nothing to type into) and while the iOS
         // keyboard is open (its Linux-keys bar has its own hide key).
-        _keyboardButton.hidden=!_desktopControls||!_pixelWidth||!_pixelHeight||(_softwareKeyboardVisible&&!_relativeTouchpad)||_dockShown;   // the pill has its own keyboard key
+        _keyboardButton.hidden=_duoLaptopActive||!_desktopControls||!_pixelWidth||!_pixelHeight||(_softwareKeyboardVisible&&!_relativeTouchpad)||_dockShown;   // the pill/deck has its own keyboard key
         if(usePad)_keyboardButton.frame=CGRectMake(pad.x+pad.w-k,pad.y-k-8,k,k);
         else if(_relativeTouchpad)_keyboardButton.frame=CGRectMake(self.bounds.size.width-MAX(16,safe.right+16)-k,self.bounds.size.height-MAX(16,safe.bottom+8)-k,k,k);
         else _keyboardButton.frame=CGRectMake(self.bounds.size.width-MAX(8,safe.right+8)-k-40,MAX(4,safe.top+4),k,k);
@@ -571,7 +622,7 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
 }
 
 - (BOOL)canBecomeFirstResponder{return YES;}
-- (UIView *)inputAccessoryView{return _softwareKeyboardRequested?_keyAccessory:nil;}
+- (UIView *)inputAccessoryView{return (_softwareKeyboardRequested&&!_duoLaptopActive)?_keyAccessory:nil;}
 - (UIView *)inputView{
     // Keep the guest in the hardware-keyboard responder chain without opening
     // the software keyboard over the desktop. The Keyboard button opts in.
@@ -584,6 +635,8 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     [_keyboardButton setImage:[UIImage systemImageNamed:requested?@"keyboard.chevron.compact.down":@"keyboard"] forState:UIControlStateNormal];
     _keyboardButton.accessibilityLabel=requested?@"Hide Keyboard":@"Keyboard";
     [_dockKeyboardButton setImage:[UIImage systemImageNamed:requested?@"keyboard.chevron.compact.down":@"keyboard" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+    [_duoKeyboardButton setImage:[UIImage systemImageNamed:requested?@"keyboard.chevron.compact.down":@"keyboard" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+    _duoKeyboardButton.accessibilityLabel=requested?@"Hide Keyboard":@"Keyboard";
     if(self.isFirstResponder)[self reloadInputViews];
 }
 - (void)focusKeyboard{
@@ -953,7 +1006,7 @@ extern int lr_drm_scanout_copy(void *dst, size_t capacity, uint64_t serial, stru
 @property NSMutableArray<UIButton *> *modifierButtons;
 @property NSArray<UIView *> *launchControls;
 @property UISegmentedControl *resolution;
-@property BOOL desktopMode;
+@property(nonatomic) BOOL desktopMode;
 @property NSTimer *queuedLaunchTimer; // retries a launch request held while the desktop starts
 @property BOOL desktopPainted;
 // Input round trip: the app moved the pointer over RFB and the X server
@@ -995,7 +1048,16 @@ extern int lr_drm_scanout_copy(void *dst, size_t capacity, uint64_t serial, stru
 @property BOOL viewerVisible;
 @property NSUUID *storageActivitySource;
 @property BOOL trackpadRequested;
+@property NSArray<NSLayoutConstraint *> *normalStackConstraints;
+@property NSArray<NSLayoutConstraint *> *duoStackConstraints;
+@property BOOL duoStackConstraintsActive;
+@property(nonatomic, readwrite) BOOL duoLaptopActive;
+@property BOOL duoFoldActive;
+@property BOOL duoHingeOpen;
+@property CGRect duoDivisionRect;
+@property NSInteger duoVerticalEdge;
 - (void)updateStorageActivity;
+- (void)syncDuoLaptopActivation;
 @end
 enum { LRStartIdle, LRStartChecking, LRStartRepairing, LRStartSession, LRStartFailed };
 // ---- External display (second screen) ----------------------------------
@@ -1005,6 +1067,7 @@ enum { LRStartIdle, LRStartChecking, LRStartRepairing, LRStartSession, LRStartFa
 // keyboard, mouse, trackpad). With "Fit Screen", the X display is sized to the
 // external screen. The scene is non-interactive by iOS design.
 NSNotificationName const LRExternalDisplayChangedNotification = @"LRExternalDisplayChanged";
+NSNotificationName const LRGUIDuoLaptopActiveDidChangeNotification = @"LRGUIDuoLaptopActiveDidChangeNotification";
 NSString *const LRExternalDisplayEnabledKey = @"LinuxRunnerDesktop.externalDisplay";
 static BOOL LRExternalOutputEnabled(void) {
     id value=[NSUserDefaults.standardUserDefaults objectForKey:LRExternalDisplayEnabledKey];
@@ -1032,7 +1095,7 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void){return LRCurrentExterna
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor=UIColor.blackColor;
-    _image=[UIImageView new];_image.contentMode=UIViewContentModeScaleToFill;_image.layer.magnificationFilter=kCAFilterNearest;[self.view addSubview:_image];
+    _image=[UIImageView new];_image.contentMode=UIViewContentModeScaleToFill;_image.layer.magnificationFilter=kCAFilterLinear;[self.view addSubview:_image];
     __weak typeof(self) weak=self;
     _metal=[[LRMetalFramebufferView alloc] initWithFailure:^(NSString *reason){typeof(self) self=weak;if(!self)return;[self.metal removeFromSuperview];self.metal=nil;
         [LRRuntimeBridge logCategory:@"EXTERNAL_DISPLAY" event:[@"Metal failed; Core Graphics fallback: " stringByAppendingString:reason]];}];
@@ -1040,7 +1103,7 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void){return LRCurrentExterna
     _cursor=[LRCursorOverlay new];[self.view.layer addSublayer:_cursor.layer];
     _placeholder=[UILabel new];_placeholder.numberOfLines=0;_placeholder.textAlignment=NSTextAlignmentCenter;_placeholder.textColor=UIColor.lightGrayColor;
     _placeholder.font=[UIFont systemFontOfSize:28 weight:UIFontWeightMedium];
-    _placeholder.text=@"LinuxRunner\n\nOpen the Linux desktop on your iPhone or iPad to show it on this display.";
+    _placeholder.text=@"LinuxRunner Duo\n\nOpen the Linux desktop on your iPhone or iPad to show it on this display.";
     [self.view addSubview:_placeholder];
 
 }
@@ -1098,7 +1161,7 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void){return LRCurrentExterna
 }
 - (void)showPlaceholder{
     _frameGeneration++;_frameScheduled=NO;_pendingPixels=nil;_pendingDamage=(LRFrameDamage){0};_lastPresentationTime=0;
-    _placeholder.text=LRExternalOutputEnabled()?@"LinuxRunner\n\nOpen a Linux desktop to show it on this display.":@"LinuxRunner\n\nExternal Desktop Output is off. Enable it in Settings › Devices.";
+    _placeholder.text=LRExternalOutputEnabled()?@"LinuxRunner Duo\n\nOpen a Linux desktop to show it on this display.":@"LinuxRunner Duo\n\nExternal Desktop Output is off. Enable it in Settings › Devices.";
     _placeholder.hidden=NO;_image.hidden=YES;_image.image=nil;_pixelWidth=_pixelHeight=0;[_metal clearFrame];_cursor.layer.hidden=YES;
 }
 @end
@@ -1240,7 +1303,7 @@ static NSString *DesktopDegradedNotice(NSString *state);
     [self updateStorageActivity];
 }
 - (void)viewDidLoad{
-    [super viewDidLoad];if(_desktopMode){[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(externalDisplayChanged:) name:LRExternalDisplayChangedNotification object:nil];[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(externalDisplayChanged:) name:NSUserDefaultsDidChangeNotification object:nil];}[LRRuntimeBridge desktopTrace:@"02 view" result:@"start" detail:[NSString stringWithFormat:@"viewDidLoad controller=%@",_desktopMode?@"desktop":_launchConfiguration?@"application":@"gui-test"]];self.view.backgroundColor=UIColor.systemBackgroundColor;self.title=[LRRuntimeBridge activeEnvironmentIsKali]?@"Kali Applications":[LRRuntimeBridge activeEnvironmentIsUbuntu]?@"Ubuntu Applications":[LRRuntimeBridge activeEnvironmentIsDebian]?@"Debian Applications":[LRRuntimeBridge activeEnvironmentIsArch]?@"Arch Applications":[LRRuntimeBridge activeEnvironmentIsFedora]?@"Fedora Applications":@"Alpine Applications";_frameLock=[NSLock new];_compactControls=[NSMutableArray new];if(_desktopMode)self.title=@"LinuxRunner Desktop";
+    [super viewDidLoad];if(_desktopMode){[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(externalDisplayChanged:) name:LRExternalDisplayChangedNotification object:nil];[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(externalDisplayChanged:) name:NSUserDefaultsDidChangeNotification object:nil];}[LRRuntimeBridge desktopTrace:@"02 view" result:@"start" detail:[NSString stringWithFormat:@"viewDidLoad controller=%@",_desktopMode?@"desktop":_launchConfiguration?@"application":@"gui-test"]];self.view.backgroundColor=UIColor.systemBackgroundColor;self.title=[LRRuntimeBridge activeEnvironmentIsKali]?@"Kali Applications":[LRRuntimeBridge activeEnvironmentIsUbuntu]?@"Ubuntu Applications":[LRRuntimeBridge activeEnvironmentIsDebian]?@"Debian Applications":[LRRuntimeBridge activeEnvironmentIsArch]?@"Arch Applications":[LRRuntimeBridge activeEnvironmentIsFedora]?@"Fedora Applications":@"Alpine Applications";_frameLock=[NSLock new];_compactControls=[NSMutableArray new];if(_desktopMode)self.title=@"LinuxRunner Duo Desktop";
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Done" style:UIBarButtonItemStyleDone target:self action:@selector(done)];
 #if TARGET_OS_SIMULATOR
     // Simulator workflow driver (ManagerView): taps Done on the visible screen.
@@ -1252,7 +1315,20 @@ static NSString *DesktopDegradedNotice(NSString *state);
     if(_desktopMode){self.navigationItem.leftBarButtonItem=nil;self.navigationItem.rightBarButtonItems=nil;self.navigationItem.titleView=nil;[self installDesktopToolbar];}
     else self.navigationItem.rightBarButtonItems=@[logs,profiles];
     _stack=[UIStackView new];_stack.axis=UILayoutConstraintAxisVertical;_stack.spacing=10;_stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:_stack];
-    [NSLayoutConstraint activateConstraints:@[[_stack.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],[_stack.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:12],[_stack.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-12],[_stack.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-8]]];
+    _normalStackConstraints=@[
+        [_stack.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
+        [_stack.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:12],
+        [_stack.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-12],
+        [_stack.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-8]
+    ];
+    _duoStackConstraints=@[
+        [_stack.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [_stack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_stack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [_stack.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
+    ];
+    _duoStackConstraintsActive=NO;
+    [NSLayoutConstraint activateConstraints:_normalStackConstraints];
     UIStackView *actions=[UIStackView new];actions.spacing=12;actions.distribution=UIStackViewDistributionFillEqually;
     for(NSArray *item in @[@[@"Install GUI Support",@"install"],@[@"Run X11 Test",@"runTest"],@[@"Run xterm",@"runXterm"]]){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:item[0] forState:UIControlStateNormal];b.titleLabel.font=[UIFont systemFontOfSize:13];b.accessibilityIdentifier=item[0];[b addTarget:self action:NSSelectorFromString(item[1]) forControlEvents:UIControlEventTouchUpInside];[actions addArrangedSubview:b];}
     [_stack addArrangedSubview:actions];
@@ -1270,6 +1346,8 @@ static NSString *DesktopDegradedNotice(NSString *state);
     for(NSArray *item in @[@[@"Install Browser Support",@"installBrowser"],@[@"Run LinuxRunner Browser",@"runBrowser"],@[@"Run Firefox",@"runFirefox"]]){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:item[0] forState:UIControlStateNormal];b.titleLabel.font=[UIFont systemFontOfSize:12];b.titleLabel.numberOfLines=2;b.accessibilityIdentifier=item[0];[b addTarget:self action:NSSelectorFromString(item[1]) forControlEvents:UIControlEventTouchUpInside];[browsers addArrangedSubview:b];}
     [_stack addArrangedSubview:browsers];_resolution=[[UISegmentedControl alloc] initWithItems:_desktopMode?@[@"640×480",@"800×600",@"1024×768",@"960×540",@"Fit"]:@[@"640×480",@"800×600",@"1024×768"]];_resolution.selectedSegmentIndex=_desktopMode?LRRuntimeBridge.desktopResolutionIndex:0;_resolution.accessibilityIdentifier=@"Display resolution";[_stack addArrangedSubview:_resolution];_launchControls=@[actions,apps,mesaActions,blenderActions,browsers,clock,_resolution];_status=[UILabel new];_status.numberOfLines=0;_status.font=[UIFont systemFontOfSize:13];_status.accessibilityIdentifier=@"GUI status";_status.text=@"Install GUI Support in this environment, then open xclock or xterm. Install Qt Support for the Qt test. DISPLAY and authentication are set automatically per session. Debian GUI/browser acceptance requires physical testing.";[_stack addArrangedSubview:_status];
     _surface=[LRFramebufferView new];[_stack addArrangedSubview:_surface];[_surface.heightAnchor constraintGreaterThanOrEqualToConstant:100].active=YES;
+    __weak typeof(self) weakDuo=self;
+    _surface.relativeTouchpadChanged=^(BOOL enabled){(void)enabled;[weakDuo syncDuoLaptopActivation];};
     _modifierButtons=[NSMutableArray new];
     UIStackView *toolbar=[UIStackView new];_inputToolbar=toolbar;toolbar.spacing=4;toolbar.distribution=UIStackViewDistributionFillEqually;
     UIStackView *arrows=[UIStackView new];arrows.spacing=4;arrows.distribution=UIStackViewDistributionFillEqually;
@@ -1855,13 +1933,14 @@ static NSString *LRSessionGraphicsMode(void){
         if(afd>=0&&!bind(afd,(struct sockaddr *)&a2,sizeof a2)&&!getsockname(afd,(struct sockaddr *)&a2,&l2)&&ntohs(a2.sin_port)!=port)_audioPort=ntohs(a2.sin_port);if(afd>=0)close(afd);}
     if(_desktopMode)_resolution.selectedSegmentIndex=LRRuntimeBridge.desktopResolutionIndex;
     NSString *geometry=_desktopMode&&_resolution.selectedSegmentIndex==4?[self fitScreenGeometry]:@[@"640x480",@"800x600",@"1024x768",@"960x540"][_resolution.selectedSegmentIndex];
-    {unsigned gw=0,gh=0;if(sscanf(geometry.UTF8String,"%ux%u",&gw,&gh)==2)[LRRuntimeBridge setDesktopDisplayWidth:gw height:gh];}   // KMS compositors use exactly this size
-    [LRRuntimeBridge logCategory:@"GUI_SESSION" event:[NSString stringWithFormat:@"root=%@ distribution=%@ geometry=%@ mode=%@ GLX=%@ (server capability; application renderer is independent)",LRRuntimeBridge.activeRootName,LRRuntimeBridge.activeEnvironmentIsSteamOS?@"steamos":[LRRuntimeBridge activeEnvironmentIsDebian]?@"debian":[LRRuntimeBridge activeEnvironmentIsArch]?@"archarm":[LRRuntimeBridge activeEnvironmentIsFedora]?@"fedora":@"alpine",geometry,mode,glxMode]];
+    unsigned gw=0,gh=0;if(sscanf(geometry.UTF8String,"%ux%u",&gw,&gh)==2)[LRRuntimeBridge setDesktopDisplayWidth:gw height:gh];   // KMS compositors use exactly this size
+    NSInteger hidpiScale=[LRRuntimeBridge resolvedDesktopHiDPIScaleForNativeScale:[self fitTargetNativeScale] width:gw height:gh];
+    [LRRuntimeBridge logCategory:@"GUI_SESSION" event:[NSString stringWithFormat:@"root=%@ distribution=%@ geometry=%@ hidpi=%ldx mode=%@ GLX=%@ (server capability; application renderer is independent)",LRRuntimeBridge.activeRootName,LRRuntimeBridge.activeEnvironmentIsSteamOS?@"steamos":[LRRuntimeBridge activeEnvironmentIsDebian]?@"debian":[LRRuntimeBridge activeEnvironmentIsArch]?@"archarm":[LRRuntimeBridge activeEnvironmentIsFedora]?@"fedora":@"alpine",geometry,(long)hidpiScale,mode,glxMode]];
     _sessionGuestUser=[LRRuntimeBridge.defaultLinuxUser copy];
     NSString *desktopKey=[@"LinuxRunnerDesktop.environment." stringByAppendingString:LRRuntimeBridge.activeRootName];
     NSString *selectedDesktop=[NSUserDefaults.standardUserDefaults stringForKey:desktopKey];
     if(!selectedDesktop && LRRuntimeBridge.activeEnvironmentIsDebian && !LRRuntimeBridge.activeEnvironmentIsKali && !LRRuntimeBridge.activeEnvironmentIsUbuntu)selectedDesktop=[NSUserDefaults.standardUserDefaults stringForKey:@"LinuxRunnerDesktop.environment"];
-    NSDictionary *files=@{@"hyprland-effects":([NSUserDefaults.standardUserDefaults stringForKey:[@"LinuxRunnerDesktop.hyprland.effects." stringByAppendingString:LRRuntimeBridge.activeRootName]]?:@"visual"),@"desktop-environment":([selectedDesktop isEqual:@"plasma"]||[selectedDesktop isEqual:@"lxqt"]||[selectedDesktop isEqual:@"enlightenment"]||[selectedDesktop isEqual:@"wayfire"]||[selectedDesktop isEqual:@"hyprland"]||[selectedDesktop isEqual:@"xfce"]||[selectedDesktop isEqual:@"i3"]||[selectedDesktop isEqual:@"gnome"]||[selectedDesktop isEqual:@"mate"]||[selectedDesktop isEqual:@"cinnamon"]||[selectedDesktop isEqual:@"budgie"]||[selectedDesktop isEqual:@"cosmic"])?selectedDesktop:@"linuxrunner",@"guest-user":_sessionGuestUser,@"geometry":geometry,@"glx-mode":glxMode,@"gpu-mode":LRSessionGraphicsMode(),@"vulkan":LRRuntimeBridge.vulkanActive?@"venus":@"off",@"xorg-gpu":@"auto",@"direct-scanout":@"enabled",@"input-mode":[NSUserDefaults.standardUserDefaults boolForKey:@"LinuxRunnerGUIEagerInput"]?@"eager":@"legacy",@"shm-mode":(_desktopMode?LRRuntimeBridge.desktopSharedImagesEnabled:[NSUserDefaults.standardUserDefaults boolForKey:@"LinuxRunnerGUISharedImages"])?@"sysv":@"off",@"vnc-timing":[NSUserDefaults.standardUserDefaults boolForKey:@"LinuxRunnerGUILowLatencyInput"]?@"threads":@"default",@"password":password,@"cookie":cookie,@"port":[NSString stringWithFormat:@"%u",port],@"audio-port":_audioPort?[NSString stringWithFormat:@"%u",_audioPort]:@"",@"display":[NSString stringWithFormat:@"%u",display]};
+    NSDictionary *files=@{@"hyprland-effects":([NSUserDefaults.standardUserDefaults stringForKey:[@"LinuxRunnerDesktop.hyprland.effects." stringByAppendingString:LRRuntimeBridge.activeRootName]]?:@"visual"),@"desktop-environment":([selectedDesktop isEqual:@"plasma"]||[selectedDesktop isEqual:@"lxqt"]||[selectedDesktop isEqual:@"enlightenment"]||[selectedDesktop isEqual:@"wayfire"]||[selectedDesktop isEqual:@"hyprland"]||[selectedDesktop isEqual:@"xfce"]||[selectedDesktop isEqual:@"i3"]||[selectedDesktop isEqual:@"gnome"]||[selectedDesktop isEqual:@"mate"]||[selectedDesktop isEqual:@"cinnamon"]||[selectedDesktop isEqual:@"budgie"]||[selectedDesktop isEqual:@"cosmic"])?selectedDesktop:@"linuxrunner",@"guest-user":_sessionGuestUser,@"geometry":geometry,@"hidpi-scale":[NSString stringWithFormat:@"%ld",(long)hidpiScale],@"glx-mode":glxMode,@"gpu-mode":LRSessionGraphicsMode(),@"vulkan":LRRuntimeBridge.vulkanActive?@"venus":@"off",@"xorg-gpu":@"auto",@"direct-scanout":@"enabled",@"input-mode":[NSUserDefaults.standardUserDefaults boolForKey:@"LinuxRunnerGUIEagerInput"]?@"eager":@"legacy",@"shm-mode":(_desktopMode?LRRuntimeBridge.desktopSharedImagesEnabled:[NSUserDefaults.standardUserDefaults boolForKey:@"LinuxRunnerGUISharedImages"])?@"sysv":@"off",@"vnc-timing":[NSUserDefaults.standardUserDefaults boolForKey:@"LinuxRunnerGUILowLatencyInput"]?@"threads":@"default",@"password":password,@"cookie":cookie,@"port":[NSString stringWithFormat:@"%u",port],@"audio-port":_audioPort?[NSString stringWithFormat:@"%u",_audioPort]:@"",@"display":[NSString stringWithFormat:@"%u",display]};
     for(NSString *name in files){NSURL *url=[_sessionURL URLByAppendingPathComponent:name];if(![files[name] writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:&error]||![NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions:@0600} ofItemAtPath:url.path error:&error]){[self message:error.localizedDescription];return;}}
     NSString *xkb=[NSUserDefaults.standardUserDefaults stringForKey:@"LinuxRunnerGUIXKBMode"]?:@"xkb";
     [xkb writeToURL:[_sessionURL URLByAppendingPathComponent:@"xkb-mode"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -1935,16 +2014,29 @@ static NSString *DesktopDegradedNotice(NSString *state){
     NSString *geometry=_sessionURL?[NSString stringWithContentsOfURL:[_sessionURL URLByAppendingPathComponent:@"geometry"] encoding:NSUTF8StringEncoding error:nil]:nil;
     return @{@"state":state,@"alive":@(alive),@"connected":@(_client!=nil),@"geometry":geometry?:@"",@"user":_sessionGuestUser?:@"unknown",@"selectedUser":LRRuntimeBridge.defaultLinuxUser,@"root":LRRuntimeBridge.activeRootName,@"audio":[self audioSummary]};
 }
-// "Fit" chooses a bounded LANDSCAPE logical mode once at session startup.
-// Portrait phones/monitors and narrow iPad windows letterbox that same desktop.
-// UIKit rotation/keyboard layout only changes the existing aspect-fit viewport.
+// "Fit" chooses native physical pixels (points * nativeScale), clamped to
+// 2560x1600 (Metal/hardware) or 1600x1200 (software), aligned to 8-pixel bounds.
+- (BOOL)fitHardwareAccelerated{
+    return _surface.metal!=nil||LRRuntimeBridge.desktopMetalPresentationEnabled||LRRuntimeBridge.virglActive;
+}
+- (CGFloat)fitTargetNativeScale{
+    UIView *target=[self externalOutputActive]?LRCurrentExternalDisplay.view:_surface;
+    UIScreen *screen=target.window.screen?:self.view.window.screen?:UIScreen.mainScreen;
+    return screen?screen.nativeScale:1.0;
+}
+- (NSString *)fitScreenGeometryForSize:(CGSize)viewportSize{
+    uint16_t W=960,H=540;
+    lr_desktop_geometry_scaled(viewportSize.width,viewportSize.height,[self fitTargetNativeScale],[self fitHardwareAccelerated],&W,&H);
+    return [NSString stringWithFormat:@"%ux%u",W,H];
+}
 - (NSString *)fitScreenGeometry{
     UIView *target=[self externalOutputActive]?LRCurrentExternalDisplay.view:_surface;
     [target layoutIfNeeded];
     CGSize s=target.bounds.size;
-    if(s.width<1||s.height<1)s=self.view.bounds.size;
-    uint16_t W,H;lr_desktop_geometry(s.width,s.height,&W,&H);
-    return [NSString stringWithFormat:@"%ux%u",W,H];
+    if(![self externalOutputActive]&&_duoLaptopActive&&_surface.duoTopRegion.size.width>=1&&_surface.duoTopRegion.size.height>=1)
+        s=_surface.duoTopRegion.size;
+    else if(s.width<1||s.height<1)s=self.view.bounds.size;
+    return [self fitScreenGeometryForSize:s];
 }
 // iPad / hardware keyboard: app actions on Control-Option-Command, a combination
 // Linux desktops do not use, so every other key (Command is Super) still
@@ -2108,7 +2200,7 @@ static NSString *DesktopDegradedNotice(NSString *state){
     [_client start];
     if(_audioPort&&!_audio){_audio=[[LRAudioBridge alloc] initWithPort:_audioPort];[_audio start];}
     _metricsTimer=[NSTimer scheduledTimerWithTimeInterval:15 target:self selector:@selector(metrics) userInfo:nil repeats:YES];
-    [self message:_desktopMode?@"Starting or reconnecting to LinuxRunner Desktop…":@"Starting Linux display…"];
+    [self message:_desktopMode?@"Starting or reconnecting to LinuxRunner Duo Desktop…":@"Starting Linux display…"];
 }
 - (void)updateStartupStatus{
     if(!_client)return;
@@ -2303,7 +2395,66 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
         [keys.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:8],[keys.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-8],
         [keys.centerYAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.centerYAnchor],[keys.heightAnchor constraintEqualToConstant:36]]];
     _surface.keyAccessory=bar;
+    [self installDuoKeyRow];
     if(_powerMenu)[self installDock:_powerMenu];
+}
+- (void)installDuoKeyRow{
+    if(_surface.duoKeyRow)return;
+    UIVisualEffectView *row=[[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+    row.layer.cornerRadius=12;row.layer.cornerCurve=kCACornerCurveContinuous;row.clipsToBounds=YES;
+    row.layer.borderWidth=0.5;row.layer.borderColor=[UIColor colorWithWhite:1 alpha:.14].CGColor;
+    row.hidden=YES;
+    UIButton *kb=[UIButton buttonWithType:UIButtonTypeSystem];
+    kb.accessibilityIdentifier=@"GUI Keyboard";kb.accessibilityLabel=@"Keyboard";
+    [kb setImage:[UIImage systemImageNamed:@"keyboard" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+    kb.tintColor=UIColor.whiteColor;kb.backgroundColor=[UIColor colorWithWhite:1 alpha:.14];
+    kb.layer.cornerRadius=8;kb.layer.cornerCurve=kCACornerCurveContinuous;kb.translatesAutoresizingMaskIntoConstraints=NO;
+    [kb addTarget:self action:@selector(tool:) forControlEvents:UIControlEventTouchUpInside];
+    [row.contentView addSubview:kb];
+    UIButton *more=[UIButton buttonWithType:UIButtonTypeSystem];
+    more.accessibilityIdentifier=@"Duo Deck More";more.accessibilityLabel=@"Desktop Options";
+    [more setImage:[UIImage systemImageNamed:@"ellipsis.circle" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
+    more.tintColor=UIColor.whiteColor;more.backgroundColor=[UIColor colorWithWhite:1 alpha:.12];
+    more.layer.cornerRadius=8;more.layer.cornerCurve=kCACornerCurveContinuous;more.translatesAutoresizingMaskIntoConstraints=NO;
+    [more addTarget:self action:@selector(desktopOptions:) forControlEvents:UIControlEventTouchUpInside];
+    [row.contentView addSubview:more];
+    UIScrollView *scroll=[UIScrollView new];scroll.showsHorizontalScrollIndicator=NO;scroll.translatesAutoresizingMaskIntoConstraints=NO;
+    [row.contentView addSubview:scroll];
+    UIStackView *keys=[UIStackView new];keys.spacing=6;keys.translatesAutoresizingMaskIntoConstraints=NO;[scroll addSubview:keys];
+    NSArray<NSString *> *titles=@[@"Esc",@"Tab",@"Ctrl",@"Alt",@"Super",@"Shift",@"←",@"↑",@"↓",@"→",
+                                  @"F1",@"F2",@"F3",@"F4",@"F5",@"F6",@"F7",@"F8",@"F9",@"F10",@"F11",@"F12"];
+    for(NSString *title in titles){
+        UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];b.tag=LRAccessoryKeyTag;
+        b.backgroundColor=UIColor.tertiarySystemFillColor;b.layer.cornerRadius=8;b.layer.cornerCurve=kCACornerCurveContinuous;
+        b.contentEdgeInsets=UIEdgeInsetsMake(0,10,0,10);
+        [b setTitle:title forState:UIControlStateNormal];
+        b.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        [b setTitleColor:UIColor.labelColor forState:UIControlStateNormal];
+        b.accessibilityIdentifier=[@"GUI " stringByAppendingString:title];
+        [b.heightAnchor constraintEqualToConstant:34].active=YES;
+        [b.widthAnchor constraintGreaterThanOrEqualToConstant:38].active=YES;
+        if([@[@"Shift",@"Ctrl",@"Alt",@"Super"] containsObject:title])[_modifierButtons addObject:b];
+        [b addTarget:self action:@selector(tool:) forControlEvents:UIControlEventTouchUpInside];
+        [keys addArrangedSubview:b];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [kb.leadingAnchor constraintEqualToAnchor:row.contentView.leadingAnchor constant:6],
+        [kb.centerYAnchor constraintEqualToAnchor:row.contentView.centerYAnchor],
+        [kb.widthAnchor constraintEqualToConstant:40],[kb.heightAnchor constraintEqualToConstant:34],
+        [more.trailingAnchor constraintEqualToAnchor:row.contentView.trailingAnchor constant:-6],
+        [more.centerYAnchor constraintEqualToAnchor:row.contentView.centerYAnchor],
+        [more.widthAnchor constraintEqualToConstant:36],[more.heightAnchor constraintEqualToConstant:34],
+        [scroll.leadingAnchor constraintEqualToAnchor:kb.trailingAnchor constant:6],
+        [scroll.trailingAnchor constraintEqualToAnchor:more.leadingAnchor constant:-6],
+        [scroll.topAnchor constraintEqualToAnchor:row.contentView.topAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:row.contentView.bottomAnchor],
+        [keys.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+        [keys.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+        [keys.centerYAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.centerYAnchor],
+        [keys.heightAnchor constraintEqualToConstant:34]
+    ]];
+    _surface.duoKeyRow=row;_surface.duoKeyboardButton=kb;
+    [_surface addSubview:row];
 }
 - (void)background{if(_desktopMode)[LRRuntimeBridge desktopTrace:@"lifecycle" result:@"info" detail:[NSString stringWithFormat:@"app inactive start-state=%ld",(long)_startState]];[_surface releaseInput];[self resetModifierButtons];[_surface resignFirstResponder];[LRRuntimeBridge logCategory:@"GUI" event:@"scene inactive; input released; guest session retained"];
     // Avoid retaining a screen containing guest data in iOS's app switcher.
@@ -2339,7 +2490,8 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     if(modifiers[title]){[_surface toggleModifier:[modifiers[title] unsignedIntegerValue]];button.selected=!button.selected;[self styleModifierButton:button];
         for(UIButton *other in _modifierButtons)if(other!=button&&[other.accessibilityIdentifier isEqual:button.accessibilityIdentifier]){other.selected=button.selected;[self styleModifierButton:other];}
         return;}
-    NSDictionary *symbols=@{@"Esc":@0xff1b,@"Tab":@0xff09,@"←":@0xff51,@"↑":@0xff52,@"↓":@0xff54,@"→":@0xff53,@"Home":@0xff50,@"End":@0xff57,@"PgUp":@0xff55,@"PgDn":@0xff56,@"/":@0x2f,@"-":@0x2d};if(symbols[title])[_surface stroke:[symbols[title] unsignedIntValue]];
+    NSDictionary *symbols=@{@"Esc":@0xff1b,@"Tab":@0xff09,@"←":@0xff51,@"↑":@0xff52,@"↓":@0xff54,@"→":@0xff53,@"Home":@0xff50,@"End":@0xff57,@"PgUp":@0xff55,@"PgDn":@0xff56,@"/":@0x2f,@"-":@0x2d,
+                            @"F1":@0xffbe,@"F2":@0xffbf,@"F3":@0xffc0,@"F4":@0xffc1,@"F5":@0xffc2,@"F6":@0xffc3,@"F7":@0xffc4,@"F8":@0xffc5,@"F9":@0xffc6,@"F10":@0xffc7,@"F11":@0xffc8,@"F12":@0xffc9};if(symbols[title])[_surface stroke:[symbols[title] unsignedIntValue]];
 }
 - (void)detachViewer{
     [self stopDirectScanout];
@@ -2419,10 +2571,97 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
 - (void)setImmersive:(BOOL)hide{_immersive=hide;_inputToolbar.hidden=hide||_desktopMode;[_surface setNeedsLayout];_status.hidden=hide||_surface.dockShown;_immersiveButton.hidden=!hide||_surface.dock!=nil;   /* the pill has every control */[self.navigationController setNavigationBarHidden:hide||_surface.dockShown animated:YES];[self setNeedsStatusBarAppearanceUpdate];}
 - (void)toggleImmersive{[self setImmersive:!_immersive];}
 - (void)setImmersive:(BOOL)hide animated:(BOOL)animated{[self setImmersive:hide];}
+- (void)setDesktopMode:(BOOL)desktopMode{
+    if(_desktopMode==desktopMode)return;
+    _desktopMode=desktopMode;
+    [self syncDuoLaptopActivation];
+}
+- (BOOL)shouldUseDuoLaptopLayout{
+    if(!_desktopMode||!_duoFoldActive||!self.isViewLoaded||!_surface||_surface.relativeTouchpad)return NO;
+    if(CGRectIsEmpty(_duoDivisionRect))return NO;
+    UIWindow *window=self.view.window;
+    CGRect bounds=window?window.bounds:self.view.bounds;
+    if(bounds.size.width<=0||bounds.size.height<=0)return NO;
+    UIEdgeInsets safe=window?window.safeAreaInsets:self.view.safeAreaInsets;
+    CGRect divisionRect=window?[self.view convertRect:_duoDivisionRect toView:window]:_duoDivisionRect;
+    lr_rect division={divisionRect.origin.x,divisionRect.origin.y,divisionRect.size.width,divisionRect.size.height};
+    lr_duo_laptop_layout duo;
+    return lr_duo_compute_laptop_layout(bounds.size.width,bounds.size.height,
+        safe.top,safe.bottom,safe.left,safe.right,
+        _surface.pixelWidth,_surface.pixelHeight,
+        division,_surface.softwareKeyboardVisible,&duo)?YES:NO;
+}
+- (void)syncDuoLaptopActivation{
+    BOOL active=[self shouldUseDuoLaptopLayout];
+    if(self.isViewLoaded&&_normalStackConstraints&&_duoStackConstraints&&active!=_duoStackConstraintsActive){
+        _duoStackConstraintsActive=active;
+        [NSLayoutConstraint deactivateConstraints:active?_normalStackConstraints:_duoStackConstraints];
+        [NSLayoutConstraint activateConstraints:active?_duoStackConstraints:_normalStackConstraints];
+        [self.view setNeedsLayout];
+    }
+    if(_surface)_surface.duoLaptopActive=active;
+    if(active!=_duoLaptopActive){
+        _duoLaptopActive=active;
+        [NSNotificationCenter.defaultCenter postNotificationName:LRGUIDuoLaptopActiveDidChangeNotification
+                                                          object:self
+                                                        userInfo:@{@"active":@(active)}];
+    }
+}
+- (void)applyDuoFoldGeometry{
+    if(!_surface)return;
+    CGRect converted=(_duoFoldActive&&!CGRectIsEmpty(_duoDivisionRect))?[self.view convertRect:_duoDivisionRect toView:_surface]:CGRectZero;
+    BOOL changed=_surface.duoFoldReported!=_duoFoldActive||_surface.duoHingeOpen!=_duoHingeOpen||_surface.duoVerticalEdge!=_duoVerticalEdge||!CGRectEqualToRect(_surface.duoDivisionRect,converted);
+    if(!changed)return;
+    _surface.duoFoldReported=_duoFoldActive;
+    _surface.duoHingeOpen=_duoHingeOpen;
+    _surface.duoVerticalEdge=_duoVerticalEdge;
+    _surface.duoDivisionRect=converted;
+    [_surface setNeedsLayout];
+}
+- (BOOL)updateDuoFoldActive:(BOOL)active divisionRect:(CGRect)division hingeOpen:(BOOL)hingeOpen verticalEdge:(NSInteger)verticalEdge{
+    if(!NSThread.isMainThread){
+        __weak typeof(self) weak=self;
+        dispatch_async(dispatch_get_main_queue(),^{[weak updateDuoFoldActive:active divisionRect:division hingeOpen:hingeOpen verticalEdge:verticalEdge];});
+        return NO;
+    }
+    BOOL changed=active!=_duoFoldActive||hingeOpen!=_duoHingeOpen||verticalEdge!=_duoVerticalEdge||!CGRectEqualToRect(division,_duoDivisionRect);
+    if(!changed)return self.duoLaptopActive;
+    BOOL foldToggled=active!=_duoFoldActive;
+    _duoFoldActive=active;_duoDivisionRect=division;_duoHingeOpen=hingeOpen;_duoVerticalEdge=verticalEdge;
+    [self syncDuoLaptopActivation];
+    if(self.isViewLoaded&&!CGRectIsEmpty(self.view.bounds))[self.view layoutIfNeeded];
+    [self applyDuoFoldGeometry];
+    if(self.isViewLoaded&&!CGRectIsEmpty(_surface.bounds))[_surface layoutIfNeeded];
+    if(foldToggled){
+        // Non-destructive viewport adaptation: keep the running RFB/X11 session intact.
+        [_surface fitViewport];
+        self.directScanoutForceFull=YES;
+        if(_client)[_client requestFullUpdate];
+        [LRRuntimeBridge logCategory:@"DUO_FOLD" event:[NSString stringWithFormat:@"laptop-fold=%d laptop-active=%d hinge-open=%d vertical-edge=%ld division=%.0f,%.0f %.0fx%.0f",active,self.duoLaptopActive,hingeOpen,(long)verticalEdge,division.origin.x,division.origin.y,division.size.width,division.size.height]];
+    }
+    return self.duoLaptopActive;
+}
+- (void)viewDidLayoutSubviews{
+    [super viewDidLayoutSubviews];
+    [self syncDuoLaptopActivation];
+    if(_desktopMode)[self applyDuoFoldGeometry];
+}
+- (void)viewSafeAreaInsetsDidChange{
+    [super viewSafeAreaInsetsDidChange];
+    [self syncDuoLaptopActivation];
+}
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
     [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
-    if(_desktopMode){id automatic=[NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerDesktop.autoFullscreen"];
-        if(!automatic||[automatic boolValue])[coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext>c){[self setImmersive:size.width>size.height];} completion:nil];}
+    if(_desktopMode){
+        id automatic=[NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerDesktop.autoFullscreen"];
+        [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext>c){
+            if(!automatic||[automatic boolValue])[self setImmersive:size.width>size.height];
+            [self syncDuoLaptopActivation];
+            [self applyDuoFoldGeometry];
+            self.directScanoutForceFull=YES;
+            if(self.client)[self.client requestFullUpdate];
+        } completion:nil];
+    }
 }
 - (NSDictionary *)desktopControlState {
     NSMutableDictionary *state=[[self desktopSessionSummary] mutableCopy];
@@ -2436,6 +2675,8 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     state[@"immersive"]=@(_immersive);
     state[@"framebuffer"]=_surface.pixelWidth?[NSString stringWithFormat:@"%u × %u",_surface.pixelWidth,_surface.pixelHeight]:@"No frames received";
     state[@"fitGeometry"]=[self fitScreenGeometry];
+    state[@"duoFoldActive"]=@(_duoFoldActive);
+    state[@"hidpiMode"]=@(LRRuntimeBridge.desktopHiDPIMode);
     UIScreen *screen=LRCurrentExternalDisplay.view.window.screen?:self.view.window.screen;
     state[@"screenMaximumRefresh"]=screen?@(screen.maximumFramesPerSecond):@0;
     NSMutableSet *modes=[NSMutableSet new];for(UIScreenMode *mode in screen.availableModes)[modes addObject:[NSString stringWithFormat:@"%.0f × %.0f",mode.size.width,mode.size.height]];
