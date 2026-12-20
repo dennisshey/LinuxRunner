@@ -92,7 +92,7 @@ DESKTOP
    ) &
   fi
   i=$((i+1)); [ "$ready" = 1 ] || [ "$i" -lt 240 ] || { echo 'PLASMA_SESSION: frame/input initialization deadline exceeded'; exit 6; }
-  for request in "$session"/requests/launch-*.sh; do
+  for request in "$session"/requests/launch-*.sh "$session"/requests/resize-*.sh; do
    [ -f "$request" ] && [ ! -L "$request" ] || continue
    name=${request##*/}; mv "$request" "$request.running"
    (code=0; /bin/sh "$request.running" >> "$session/application.log" 2>&1 || code=$?; printf '%s\n' "$code" > "$session/requests/$name.result"; rm -f "$request.running") &
@@ -109,7 +109,7 @@ done
 geometry=$(cat "$session/geometry")
 case "$geometry" in ''|*[!0-9x]*|x*|*x|*x*x*) exit 2;; esac
 LR_PLASMA_WIDTH=${geometry%x*}; LR_PLASMA_HEIGHT=${geometry#*x}
-[ "$LR_PLASMA_WIDTH" -ge "$LR_PLASMA_HEIGHT" ] && [ "$LR_PLASMA_WIDTH" -ge 320 ] && [ "$LR_PLASMA_WIDTH" -le 2560 ] && [ "$LR_PLASMA_HEIGHT" -ge 240 ] && [ "$LR_PLASMA_HEIGHT" -le 1600 ] || exit 2
+[ "$LR_PLASMA_WIDTH" -ge 320 ] && [ "$LR_PLASMA_WIDTH" -le 2560 ] && [ "$LR_PLASMA_HEIGHT" -ge 240 ] && [ "$LR_PLASMA_HEIGHT" -le 1600 ] && [ $((LR_PLASMA_WIDTH % 2)) -eq 0 ] && [ $((LR_PLASMA_HEIGHT % 2)) -eq 0 ] || exit 2
 runtime_dir=$(mktemp -d /tmp/lr-runtime.XXXXXXXXXX)
 chmod 700 "$runtime_dir"
 export XDG_RUNTIME_DIR="$runtime_dir" LR_PLASMA_WIDTH LR_PLASMA_HEIGHT

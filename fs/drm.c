@@ -582,18 +582,25 @@ static int get_connector(struct get_connector *c) {
     if (c->connector_id != CONNECTOR_ID) return _ENOENT;
     uint32_t encoder = ENCODER_ID, prop = PROP_DPMS;
     uint64_t dpms = 0;
-    if (c->modes && c->count_modes >= kms.mode_count &&
-            user_write((addr_t) c->modes, kms.modes, kms.mode_count * sizeof(struct modeinfo))) return _EFAULT;
+    struct modeinfo modes[MAX_MODES];
+    unsigned mode_count;
+    lock(&kms.lock);
+    mode_count = kms.mode_count;
+    if (mode_count > MAX_MODES) mode_count = MAX_MODES;
+    if (mode_count) memcpy(modes, kms.modes, mode_count * sizeof(struct modeinfo));
+    unlock(&kms.lock);
+    if (c->modes && c->count_modes >= mode_count && mode_count &&
+            user_write((addr_t) c->modes, modes, mode_count * sizeof(struct modeinfo))) return _EFAULT;
     int err = put_ids(c->encoders, c->count_encoders, &encoder, 1);
     if (!err) err = put_ids(c->props, c->count_props, &prop, 1);
     if (!err && c->prop_values && c->count_props >= 1 && user_write((addr_t) c->prop_values, &dpms, sizeof dpms)) err = _EFAULT;
-    c->count_modes = kms.mode_count; c->count_encoders = 1; c->count_props = 1;
+    c->count_modes = mode_count; c->count_encoders = 1; c->count_props = 1;
     c->encoder_id = ENCODER_ID;
     c->connector_type = 15; // DRM_MODE_CONNECTOR_VIRTUAL
     c->connector_type_id = 1;
     c->connection = 1;      // connected
-    c->mm_width = kms.modes[0].hdisplay * 254 / 960; // 96 DPI
-    c->mm_height = kms.modes[0].vdisplay * 254 / 960;
+    c->mm_width = mode_count ? modes[0].hdisplay * 254 / 960 : 0; // 96 DPI
+    c->mm_height = mode_count ? modes[0].vdisplay * 254 / 960 : 0;
     c->subpixel = 1;
     return err;
 }

@@ -722,8 +722,8 @@ while [ ! -e "$session/stop" ]; do
    mv "$session/desktop-state.new" "$session/desktop-state"
   fi
  fi
- # launch-*: applications; input-*: the app's pointer round-trip readiness probe.
- for request in "$session"/requests/launch-*.sh "$session"/requests/input-*.sh; do
+ # launch-*: applications; input-*: pointer probe; resize-*: live viewport resize.
+ for request in "$session"/requests/launch-*.sh "$session"/requests/input-*.sh "$session"/requests/resize-*.sh; do
   [ -f "$request" ] && [ ! -L "$request" ] || continue
   name=${request##*/}; mv "$request" "$request.running"
   (code=0; /bin/sh "$request.running" >> "$session/application.log" 2>&1 || code=$?; printf '%s\n' "$code" > "$session/requests/$name.result"; rm -f "$request.running") &

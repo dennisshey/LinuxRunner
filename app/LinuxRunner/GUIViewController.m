@@ -143,33 +143,185 @@ static NSString *ApplicationPreflightFailure(NSURL *session) {
 - (void)placeCursorX:(uint16_t)x y:(uint16_t)y;
 @end
 static id<LRCursorDisplay> LRExternalCursorDisplay(void);
-// Portrait touchpad: a rounded pad in the black space beneath the desktop.
-// It owns its touches; LRFramebufferView's own recognizers ignore them.
+// Laptop-style multi-touch trackpad surface (used in Duo half-folded laptop mode
+// and portrait phone mode). Handles its own touches directly so multi-finger
+// gestures never leak to the desktop surface or fight UIKit recognizers.
 @interface LRPortraitTouchpadView : UIView
 @property UILabel *hint;
+@property(nullable,copy) void (^onMove)(CGFloat dx,CGFloat dy);
+@property(nullable,copy) void (^onClick)(uint8_t button,CFTimeInterval touchDown);
+@property(nullable,copy) void (^onDragChanged)(BOOL dragging);
+@property(nullable,copy) void (^onScroll)(int stepsX,int stepsY);
+- (void)cancelActiveGesture;
 @end
-@implementation LRPortraitTouchpadView
+@implementation LRPortraitTouchpadView {
+    NSMutableSet<UITouch *> *_activeTouches;
+    NSUInteger _maxTouchCount;
+    CFTimeInterval _gestureStartTime;
+    CFTimeInterval _lastSingleTapTime;
+    CGPoint _lastSingleTapPoint;
+    CGPoint _primaryStartPoint;
+    CGPoint _primaryLastPoint;
+    CGPoint _twoFingerStartCentroid;
+    CGPoint _twoFingerLastCentroid;
+    BOOL _hasTwoFingerCentroid;
+    BOOL _gestureMoved;
+    BOOL _tapDragArmed;
+    BOOL _tapDragActive;
+    lr_scroll_accumulator _scrollAccum;
+}
 - (instancetype)init{
     if((self=[super initWithFrame:CGRectZero])){
+        _activeTouches=[NSMutableSet new];
         self.backgroundColor=[UIColor colorWithWhite:.11 alpha:1];
         self.layer.cornerRadius=20;self.layer.cornerCurve=kCACornerCurveContinuous;
         self.layer.borderWidth=1;self.layer.borderColor=[UIColor colorWithWhite:1 alpha:.12].CGColor;
         self.multipleTouchEnabled=YES;self.isAccessibilityElement=YES;
-        self.accessibilityLabel=@"Desktop touchpad";
-        self.accessibilityHint=@"Slide to move the pointer, tap to click, two fingers to scroll or tap for right click, hold then slide to drag.";
+        self.accessibilityLabel=@"Desktop trackpad";
+        self.accessibilityHint=@"Slide to move the pointer, tap to click, double-tap and slide to drag, two fingers to scroll or tap for right click, three-finger tap for middle click.";
         self.accessibilityTraits=UIAccessibilityTraitAllowsDirectInteraction;
         _hint=[UILabel new];_hint.numberOfLines=0;_hint.textAlignment=NSTextAlignmentCenter;_hint.adjustsFontForContentSizeCategory=YES;
         _hint.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];_hint.textColor=[UIColor colorWithWhite:1 alpha:.55];
-        _hint.text=@"Touchpad\nSlide to move · Tap to click\nTwo fingers: scroll · Two-finger tap: right-click\nHold, then slide: drag";
+        _hint.text=@"Trackpad\nSlide: move · Tap: click · Double-tap & drag: drag\nTwo fingers: scroll · Two-finger tap: right-click\nThree-finger tap: middle-click";
         _hint.isAccessibilityElement=NO;[self addSubview:_hint];
     }return self;
 }
 - (void)layoutSubviews{[super layoutSubviews];_hint.frame=CGRectInset(self.bounds,16,12);}
-// Keep these touches away from the desktop surface's pointer-mode handlers.
-- (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e{}
-- (void)touchesMoved:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e{}
-- (void)touchesEnded:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e{}
-- (void)touchesCancelled:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e{}
+- (void)setHidden:(BOOL)hidden{
+    if(hidden)[self cancelActiveGesture];
+    [super setHidden:hidden];
+}
+- (void)willMoveToWindow:(UIWindow *)newWindow{
+    if(!newWindow)[self cancelActiveGesture];
+    [super willMoveToWindow:newWindow];
+}
+- (void)cancelActiveGesture{
+    if(_tapDragActive){
+        _tapDragActive=NO;
+        if(_onDragChanged)_onDragChanged(NO);
+    }
+    _tapDragArmed=NO;_gestureMoved=NO;_hasTwoFingerCentroid=NO;_maxTouchCount=0;
+    _scrollAccum=(lr_scroll_accumulator){0,0};
+    [_activeTouches removeAllObjects];
+}
+- (CGPoint)activeCentroid{
+    CGFloat sx=0,sy=0;NSUInteger n=0;
+    for(UITouch *t in _activeTouches){CGPoint p=[t locationInView:self];sx+=p.x;sy+=p.y;n++;}
+    return n?CGPointMake(sx/(CGFloat)n,sy/(CGFloat)n):CGPointZero;
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event{
+    CFTimeInterval now=CACurrentMediaTime();
+    BOOL starting=(_activeTouches.count==0);
+    for(UITouch *t in touches)[_activeTouches addObject:t];
+    if(_activeTouches.count>_maxTouchCount)_maxTouchCount=_activeTouches.count;
+    if(starting){
+        _gestureStartTime=now;_gestureMoved=NO;_hasTwoFingerCentroid=NO;
+        _scrollAccum=(lr_scroll_accumulator){0,0};_tapDragArmed=NO;_tapDragActive=NO;
+        if(_activeTouches.count==1){
+            CGPoint p=[_activeTouches.anyObject locationInView:self];
+            _primaryStartPoint=p;_primaryLastPoint=p;
+            if(lr_trackpad_tap_should_arm_drag(_lastSingleTapTime,now,_lastSingleTapPoint.x,_lastSingleTapPoint.y,p.x,p.y))
+                _tapDragArmed=YES;
+        }
+    }
+    if(_activeTouches.count>=2){
+        if(_tapDragActive){_tapDragActive=NO;if(_onDragChanged)_onDragChanged(NO);}
+        _tapDragArmed=NO;
+        if(_activeTouches.count==2){
+            CGPoint c=[self activeCentroid];
+            _twoFingerStartCentroid=c;_twoFingerLastCentroid=c;_hasTwoFingerCentroid=YES;
+            _scrollAccum=(lr_scroll_accumulator){0,0};
+        } else {
+            _hasTwoFingerCentroid=NO;_scrollAccum=(lr_scroll_accumulator){0,0};
+        }
+    }
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event{
+    if(_activeTouches.count==1&&_maxTouchCount==1){
+        UITouch *t=_activeTouches.anyObject;
+        CGPoint p=[t locationInView:self];
+        CGFloat dx=p.x-_primaryLastPoint.x,dy=p.y-_primaryLastPoint.y;
+        CGFloat dist=hypot(p.x-_primaryStartPoint.x,p.y-_primaryStartPoint.y);
+        if(_tapDragArmed&&!_tapDragActive){
+            if(dist>4.0||(CACurrentMediaTime()-_gestureStartTime)>0.14){
+                _tapDragActive=YES;_gestureMoved=YES;_lastSingleTapTime=0;
+                if(_onDragChanged)_onDragChanged(YES);
+                dx=p.x-_primaryStartPoint.x;dy=p.y-_primaryStartPoint.y;
+                _primaryLastPoint=p;
+                if(_onMove&&(dx!=0||dy!=0))_onMove(dx,dy);
+            }
+            return;
+        }
+        if(_tapDragActive){
+            _primaryLastPoint=p;
+            if(_onMove&&(dx!=0||dy!=0))_onMove(dx,dy);
+            return;
+        }
+        if(!_gestureMoved&&dist>LR_TRACKPAD_TAP_SLOP_PT){_gestureMoved=YES;_lastSingleTapTime=0;}
+        _primaryLastPoint=p;
+        if(_gestureMoved||dist>2.0){
+            if(_onMove&&(dx!=0||dy!=0))_onMove(dx,dy);
+        }
+        return;
+    }
+    if(_activeTouches.count==2&&_maxTouchCount==2){
+        CGPoint c=[self activeCentroid];
+        if(!_hasTwoFingerCentroid){_twoFingerStartCentroid=c;_twoFingerLastCentroid=c;_hasTwoFingerCentroid=YES;return;}
+        CGFloat dx=c.x-_twoFingerLastCentroid.x,dy=c.y-_twoFingerLastCentroid.y;
+        _twoFingerLastCentroid=c;
+        if(!_gestureMoved&&hypot(c.x-_twoFingerStartCentroid.x,c.y-_twoFingerStartCentroid.y)>LR_TRACKPAD_TAP_SLOP_PT)
+            _gestureMoved=YES;
+        double gain=[NSUserDefaults.standardUserDefaults doubleForKey:@"LinuxRunnerInput.scrollGain"];
+        int sx=0,sy=0;
+        if(lr_trackpad_scroll_step(&_scrollAccum,dx,dy,gain,&sx,&sy)){
+            _gestureMoved=YES;
+            if(_onScroll)_onScroll(sx,sy);
+        }
+        return;
+    }
+    if(_activeTouches.count>=3){
+        for(UITouch *t in touches){
+            CGPoint a=[t locationInView:self],b=[t previousLocationInView:self];
+            if(hypot(a.x-b.x,a.y-b.y)>LR_TRACKPAD_TAP_SLOP_PT)_gestureMoved=YES;
+        }
+    }
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event{
+    CFTimeInterval now=CACurrentMediaTime();
+    for(UITouch *t in touches)[_activeTouches removeObject:t];
+    if(_activeTouches.count>0){
+        if(_activeTouches.count==2&&_maxTouchCount==2){
+            _twoFingerLastCentroid=[self activeCentroid];_hasTwoFingerCentroid=YES;
+        }
+        return;
+    }
+    CFTimeInterval duration=now-_gestureStartTime;
+    if(_tapDragActive){
+        _tapDragActive=NO;_tapDragArmed=NO;
+        if(_onDragChanged)_onDragChanged(NO);
+    } else if(!_gestureMoved){
+        if(_maxTouchCount==1&&duration<=LR_TRACKPAD_TAP_MAX_DURATION){
+            if(_tapDragArmed){
+                _tapDragArmed=NO;_lastSingleTapTime=0;
+                if(_onClick)_onClick(1,_gestureStartTime);
+            } else {
+                _lastSingleTapTime=now;_lastSingleTapPoint=_primaryStartPoint;
+                if(_onClick)_onClick(1,_gestureStartTime);
+            }
+        } else if(_maxTouchCount==2&&duration<=LR_TRACKPAD_MULTITAP_MAX_DURATION){
+            _lastSingleTapTime=0;
+            if(_onClick)_onClick(4,_gestureStartTime);
+        } else if(_maxTouchCount==3&&duration<=LR_TRACKPAD_MULTITAP_MAX_DURATION){
+            _lastSingleTapTime=0;
+            if(_onClick)_onClick(2,_gestureStartTime);
+        }
+    }
+    _maxTouchCount=0;_gestureMoved=NO;_tapDragArmed=NO;_hasTwoFingerCentroid=NO;
+    _scrollAccum=(lr_scroll_accumulator){0,0};
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event{
+    [self cancelActiveGesture];
+}
 @end
 @interface LRFramebufferView : UIView <UIKeyInput,UIGestureRecognizerDelegate,UIPointerInteractionDelegate>
 @property UIImageView *image;
@@ -193,6 +345,7 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void);
 @property CGPoint touchpadDragPoint;
 @property LRPortraitTouchpadView *portraitPad;
 @property BOOL softwareKeyboardVisible,portraitPadActive;
+@property CGFloat softwareKeyboardHeight;
 @property NSUInteger hintGeneration;
 @property BOOL pointerEverSent;
 @property LRCursorOverlay *cursor;
@@ -304,32 +457,47 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     }return self;
 }
 - (void)dealloc{for(id observer in _inputObservers)[NSNotificationCenter.defaultCenter removeObserver:observer];}
-// ---- Portrait touchpad (iPhone portrait, no external display) ----------------
+// ---- Trackpad (Duo half-folded laptop deck & portrait phone touchpad) ------
 - (void)buildPortraitPad{
     _portraitPad=[LRPortraitTouchpadView new];_portraitPad.hidden=YES;[self addSubview:_portraitPad];
-    UIPanGestureRecognizer *move=[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(padMove:)];move.maximumNumberOfTouches=1;
-    UITapGestureRecognizer *tap=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(padTap:)];
-    UILongPressGestureRecognizer *hold=[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(padHold:)];hold.minimumPressDuration=.35;hold.allowableMovement=10;
-    UITapGestureRecognizer *two=[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(padRightTap:)];two.numberOfTouchesRequired=2;
-    UIPanGestureRecognizer *scroll=[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(padScroll:)];scroll.minimumNumberOfTouches=2;scroll.maximumNumberOfTouches=2;
-    [two requireGestureRecognizerToFail:scroll];
-    for(UIGestureRecognizer *g in @[move,tap,hold,two,scroll]){g.delaysTouchesEnded=NO;[_portraitPad addGestureRecognizer:g];}
     __weak typeof(self) weakSelf=self;
+    _portraitPad.onMove=^(CGFloat dx,CGFloat dy){
+        typeof(self) self=weakSelf;if(!self)return;
+        [self syncPadPointer];
+        CGFloat k=[self padDisplayScale];
+        [self relativeMoveX:dx*k y:dy*k];
+    };
+    _portraitPad.onClick=^(uint8_t button,CFTimeInterval touchDown){
+        typeof(self) self=weakSelf;if(!self)return;
+        self.lastTouchDown=touchDown;
+        [self padClick:button];
+    };
+    _portraitPad.onDragChanged=^(BOOL dragging){
+        typeof(self) self=weakSelf;if(!self)return;
+        [self syncPadPointer];
+        self.pointerTouchButton=dragging?1:0;
+        [self sendPointerFromEventTime:CACurrentMediaTime() buttons:self.mouseButtons|self.pointerTouchButton];
+    };
+    _portraitPad.onScroll=^(int stepsX,int stepsY){
+        typeof(self) self=weakSelf;if(!self)return;
+        [self padScrollStepsX:stepsX stepsY:stepsY];
+    };
     // Only the software keyboard counts: a hardware keyboard reports a tiny or off-screen frame.
     [_inputObservers addObject:[NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillChangeFrameNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
         typeof(self) self=weakSelf;if(!self||!self.window)return;
         CGRect end=[n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
         CGRect screen=self.window.screen.bounds;
-        BOOL visible=CGRectGetHeight(CGRectIntersection(end,screen))>80;
-        [self setSoftwareKeyboardVisible:visible animated:[n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]];
+        CGFloat overlap=CGRectGetHeight(CGRectIntersection(end,screen));
+        BOOL visible=overlap>80;
+        [self setSoftwareKeyboardVisible:visible height:visible?overlap:0 animated:[n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]];
     }]];
     [_inputObservers addObject:[NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillHideNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
-        [weakSelf setSoftwareKeyboardVisible:NO animated:[n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]];
+        [weakSelf setSoftwareKeyboardVisible:NO height:0 animated:[n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue]];
     }]];
 }
-- (void)setSoftwareKeyboardVisible:(BOOL)visible animated:(double)duration{
-    if(_softwareKeyboardVisible==visible)return;
-    _softwareKeyboardVisible=visible;[self setNeedsLayout];
+- (void)setSoftwareKeyboardVisible:(BOOL)visible height:(CGFloat)height animated:(double)duration{
+    if(_softwareKeyboardVisible==visible&&fabs(_softwareKeyboardHeight-height)<1)return;
+    _softwareKeyboardVisible=visible;_softwareKeyboardHeight=height;[self setNeedsLayout];
     [UIView animateWithDuration:MAX(.15,duration) delay:0 options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction animations:^{[self layoutIfNeeded];} completion:nil];
 }
 - (BOOL)portraitTouchpadEnabled{
@@ -361,29 +529,29 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     CGFloat shown=_image.frame.size.width;
     return (_pixelWidth&&shown>1)?(CGFloat)_pixelWidth/shown:1;
 }
-- (void)padMove:(UIPanGestureRecognizer *)g{
-    if(g.state==UIGestureRecognizerStateBegan)[self syncPadPointer];
-    CGPoint t=[g translationInView:_portraitPad];[g setTranslation:CGPointZero inView:_portraitPad];
-    CGFloat k=[self padDisplayScale];
-    [self relativeMoveX:t.x*k y:t.y*k];
-}
 - (void)padClick:(uint8_t)button{
     [self syncPadPointer];[self focusKeyboard];
-    [self sendPointerFromEventTime:_lastTouchDown buttons:button];[self sendPointerFromEventTime:0 buttons:0];
+    [self sendPointerFromEventTime:_lastTouchDown buttons:_mouseButtons|button];
+    [self sendPointerFromEventTime:0 buttons:_mouseButtons];
 }
-- (void)padTap:(UITapGestureRecognizer *)g{_lastTouchDown=CACurrentMediaTime();[self padClick:1];}
-- (void)padRightTap:(UITapGestureRecognizer *)g{_lastTouchDown=CACurrentMediaTime();[self padClick:4];}
-- (void)padHold:(UILongPressGestureRecognizer *)g{
-    CGPoint p=[g locationInView:_portraitPad];
-    if(g.state==UIGestureRecognizerStateBegan){[self syncPadPointer];_touchpadDragPoint=p;_pointerTouchButton=1;[self relativeMoveX:0 y:0];}
-    else if(g.state==UIGestureRecognizerStateChanged){CGFloat k=[self padDisplayScale];[self relativeMoveX:(p.x-_touchpadDragPoint.x)*k y:(p.y-_touchpadDragPoint.y)*k];_touchpadDragPoint=p;}
-    else{_pointerTouchButton=0;[self relativeMoveX:0 y:0];}
-}
-- (void)padScroll:(UIPanGestureRecognizer *)g{
-    CGPoint t=[g translationInView:_portraitPad];
-    if(fabs(t.y)>=12/lr_input_gain([NSUserDefaults.standardUserDefaults doubleForKey:@"LinuxRunnerInput.scrollGain"],1)){
-        [self syncPadPointer];[self sendPointerFromEventTime:0 buttons:t.y<0?16:8];[self sendPointerFromEventTime:0 buttons:0];
-        [g setTranslation:CGPointZero inView:_portraitPad];
+- (void)padScrollStepsX:(int)stepsX stepsY:(int)stepsY{
+    [self syncPadPointer];
+    uint8_t base=_mouseButtons|_pointerTouchButton;
+    if(stepsY!=0){
+        uint8_t wheel=stepsY<0?16:8;
+        int n=abs(stepsY);
+        for(int i=0;i<n;i++){
+            [self sendPointerFromEventTime:0 buttons:base|wheel];
+            [self sendPointerFromEventTime:0 buttons:base];
+        }
+    }
+    if(stepsX!=0){
+        uint8_t wheel=stepsX<0?64:32;
+        int n=abs(stepsX);
+        for(int i=0;i<n;i++){
+            [self sendPointerFromEventTime:0 buttons:base|wheel];
+            [self sendPointerFromEventTime:0 buttons:base];
+        }
     }
 }
 // Desktop-surface recognizers never see touches that start on the pad or on a control.
@@ -412,6 +580,7 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
 }
 - (void)setDuoLaptopActive:(BOOL)active {
     if(_duoLaptopActive==active)return;
+    [_portraitPad cancelActiveGesture];
     _duoLaptopActive=active;
     if(active){_portraitPad.hint.alpha=0;[self showHint:_portraitPad.hint];}
     if(self.isFirstResponder)[self reloadInputViews];
@@ -505,39 +674,41 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
             if(usePad){_portraitPad.hint.alpha=0;[self showHint:_portraitPad.hint];}
         }
         _portraitPad.hidden=!usePad;
-        // Portrait: one connected column from the top -- desktop (aspect fit, full
-        // width), the control pill right under it, and the touchpad under that,
-        // growing to fill what is left. Landscape: the desktop fills the screen
-        // and the pill floats at the top (collapsible). DeX: pill at the bottom.
+        // Portrait with touchpad: desktop top-aligned above dock and pad.
+        // Full-screen unfolded (landscape OR full-bleed portrait without pad):
+        // desktop fills the viewport edge-to-edge with a collapsible floating pill.
         BOOL portrait=H>W;
         const CGFloat pillH=50,gap=10;
-        if(portrait&&!_relativeTouchpad){
+        if(portrait&&usePad&&!_relativeTouchpad){
             CGFloat top=MAX(safe.top,8)+4;
             CGFloat dh=(_pixelWidth&&_pixelHeight)?W*_pixelHeight/_pixelWidth:W*9/16;
             dh=MIN(dh,(H-top)*0.55);
             area=CGRectMake(0,top,W,dh);
             CGFloat y=top+dh+gap;
             if(pill){CGFloat pw=MIN(W-24,360);_dock.frame=CGRectMake((W-pw)/2,y,pw,pillH);y+=pillH+gap;}
-            if(usePad){
-                CGFloat bottom=H-MAX(safe.bottom,8)-6;
-                _portraitPad.frame=CGRectMake(12,y,W-24,MAX(120,bottom-y));
-                [self bringSubviewToFront:_portraitPad];
-            }
+            CGFloat bottom=H-MAX(safe.bottom,8)-6;
+            _portraitPad.frame=CGRectMake(12,y,W-24,MAX(120,bottom-y));
+            [self bringSubviewToFront:_portraitPad];
         } else if(pill&&_relativeTouchpad){
             CGFloat pw=MIN(W-32,360);
             _dock.frame=CGRectMake((W-pw)/2,H-MAX(safe.bottom,12)-pillH-6,pw,pillH);
         } else if(pill){
-            // Landscape: a small pill with only Keyboard and Clipboard (and fold).
-            CGFloat pw=176,ph=42;
+            if(_softwareKeyboardVisible&&_softwareKeyboardHeight>0&&!_relativeTouchpad)
+                area=CGRectMake(0,0,W,MAX(100,H-_softwareKeyboardHeight));
+            // Floating collapsible pill at top: compact in landscape, full controls in unfolded portrait.
+            CGFloat pw=portrait?MIN(W-24,360):176,ph=portrait?44:42;
             _dock.frame=CGRectMake((W-pw)/2,MAX(safe.top,6)+4,pw,ph);
             _dockHandle.frame=CGRectMake((W-64)/2,MAX(safe.top,4),64,22);
+        } else if(_softwareKeyboardVisible&&_softwareKeyboardHeight>0&&!_relativeTouchpad){
+            area=CGRectMake(0,0,W,MAX(100,H-_softwareKeyboardHeight));
         }
-        BOOL landscapeFloating=pill&&!portrait&&!_relativeTouchpad;
-        BOOL showDock=pill&&!(landscapeFloating&&_dockCollapsed);
+        BOOL floatingPill=pill&&!(portrait&&usePad)&&!_relativeTouchpad;
+        BOOL compactPill=floatingPill&&!portrait;
+        BOOL showDock=pill&&!(floatingPill&&_dockCollapsed);
         _dock.hidden=!showDock;
-        _dockHandle.hidden=!(landscapeFloating&&_dockCollapsed);
-        [_dock viewWithTag:LRDockFoldTag].hidden=!landscapeFloating;
-        for(UIView *v in [_dock viewWithTag:LRDockFoldTag].superview.subviews)if(v.tag==LRDockPortraitOnlyTag)v.hidden=landscapeFloating;
+        _dockHandle.hidden=!(floatingPill&&_dockCollapsed);
+        [_dock viewWithTag:LRDockFoldTag].hidden=!floatingPill;
+        for(UIView *v in [_dock viewWithTag:LRDockFoldTag].superview.subviews)if(v.tag==LRDockPortraitOnlyTag)v.hidden=compactPill;
         _dock.layer.cornerRadius=_dock.bounds.size.height/2;
         if(showDock)[self bringSubviewToFront:_dock];
         if(!_dockHandle.hidden)[self bringSubviewToFront:_dockHandle];
@@ -568,11 +739,20 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     if (!width || !height || pixels.length != (NSUInteger)width * height * 4) return;
     BOOL resized = _pixelWidth != width || _pixelHeight != height;
     _latestPixels = pixels; _pixelWidth = width; _pixelHeight = height;
-    // X servers start with the pointer in the screen centre. Until this view
-    // has sent a position, relative input (touchpads) starts from there too,
-    // so the first slide does not jump the cursor to the corner.
-    if(resized&&!_pointerEverSent){_pointerX=width/2;_pointerY=height/2;_mouseX=_pointerX;_mouseY=_pointerY;}
-    if(resized)[self setNeedsLayout];
+    // X servers start with the pointer in the screen centre. After a live resize
+    // clamp the pointer into the new framebuffer bounds so direct touch and
+    // relative trackpad motion stay accurate immediately.
+    if(resized){
+        if(!_pointerEverSent){_pointerX=width/2;_pointerY=height/2;_mouseX=_pointerX;_mouseY=_pointerY;}
+        else{
+            if(_pointerX>=width)_pointerX=width-1;
+            if(_pointerY>=height)_pointerY=height-1;
+            _mouseX=fmax(0.0,fmin((double)(width-1),_mouseX));
+            _mouseY=fmax(0.0,fmin((double)(height-1),_mouseY));
+        }
+        [self setNeedsLayout];
+        [self updateCursor];
+    }
     if(_presentationSuppressed)return;
     if (_metal) { [_metal presentPixels:pixels width:width height:height damage:damage]; return; }
     CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)[pixels copy]);
@@ -685,6 +865,7 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     _sentModifiers=desired;
 }
 - (void)releaseInput{
+    [_portraitPad cancelActiveGesture];
     [self sendPointerFromEventTime:0 buttons:0];_stickyModifiers=0;_hardwareModifiers=0;[self syncModifiers];
     _mouseButtons=0;_pointerTouchButton=0;_pointerTouch=nil;
     for(NSNumber *symbol in _pressedKeys.allValues)[_client key:symbol.unsignedIntValue down:NO];
@@ -1056,8 +1237,13 @@ extern int lr_drm_scanout_copy(void *dst, size_t capacity, uint64_t serial, stru
 @property BOOL duoHingeOpen;
 @property CGRect duoDivisionRect;
 @property NSInteger duoVerticalEdge;
+@property NSTimer *resizeDebounceTimer;
+@property uint16_t lastRequestedResizeWidth,lastRequestedResizeHeight;
+@property CGSize lastObservedViewportSize;
 - (void)updateStorageActivity;
 - (void)syncDuoLaptopActivation;
+- (void)scheduleDynamicDesktopResize;
+- (void)cancelPendingDynamicResize;
 @end
 enum { LRStartIdle, LRStartChecking, LRStartRepairing, LRStartSession, LRStartFailed };
 // ---- External display (second screen) ----------------------------------
@@ -1103,7 +1289,7 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void){return LRCurrentExterna
     _cursor=[LRCursorOverlay new];[self.view.layer addSublayer:_cursor.layer];
     _placeholder=[UILabel new];_placeholder.numberOfLines=0;_placeholder.textAlignment=NSTextAlignmentCenter;_placeholder.textColor=UIColor.lightGrayColor;
     _placeholder.font=[UIFont systemFontOfSize:28 weight:UIFontWeightMedium];
-    _placeholder.text=@"LinuxRunner Duo\n\nOpen the Linux desktop on your iPhone or iPad to show it on this display.";
+    _placeholder.text=@"LinuxRunner\n\nOpen the Linux desktop on your iPhone or iPad to show it on this display.";
     [self.view addSubview:_placeholder];
 
 }
@@ -1161,7 +1347,7 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void){return LRCurrentExterna
 }
 - (void)showPlaceholder{
     _frameGeneration++;_frameScheduled=NO;_pendingPixels=nil;_pendingDamage=(LRFrameDamage){0};_lastPresentationTime=0;
-    _placeholder.text=LRExternalOutputEnabled()?@"LinuxRunner Duo\n\nOpen a Linux desktop to show it on this display.":@"LinuxRunner Duo\n\nExternal Desktop Output is off. Enable it in Settings › Devices.";
+    _placeholder.text=LRExternalOutputEnabled()?@"LinuxRunner\n\nOpen a Linux desktop to show it on this display.":@"LinuxRunner\n\nExternal Desktop Output is off. Enable it in Settings › Devices.";
     _placeholder.hidden=NO;_image.hidden=YES;_image.image=nil;_pixelWidth=_pixelHeight=0;[_metal clearFrame];_cursor.layer.hidden=YES;
 }
 @end
@@ -1301,9 +1487,10 @@ static NSString *DesktopDegradedNotice(NSString *state);
     if(active)[_surface refreshExternalCursor];
     [self resumeRequestedTrackpad];
     [self updateStorageActivity];
+    [self scheduleDynamicDesktopResize];
 }
 - (void)viewDidLoad{
-    [super viewDidLoad];if(_desktopMode){[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(externalDisplayChanged:) name:LRExternalDisplayChangedNotification object:nil];[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(externalDisplayChanged:) name:NSUserDefaultsDidChangeNotification object:nil];}[LRRuntimeBridge desktopTrace:@"02 view" result:@"start" detail:[NSString stringWithFormat:@"viewDidLoad controller=%@",_desktopMode?@"desktop":_launchConfiguration?@"application":@"gui-test"]];self.view.backgroundColor=UIColor.systemBackgroundColor;self.title=[LRRuntimeBridge activeEnvironmentIsKali]?@"Kali Applications":[LRRuntimeBridge activeEnvironmentIsUbuntu]?@"Ubuntu Applications":[LRRuntimeBridge activeEnvironmentIsDebian]?@"Debian Applications":[LRRuntimeBridge activeEnvironmentIsArch]?@"Arch Applications":[LRRuntimeBridge activeEnvironmentIsFedora]?@"Fedora Applications":@"Alpine Applications";_frameLock=[NSLock new];_compactControls=[NSMutableArray new];if(_desktopMode)self.title=@"LinuxRunner Duo Desktop";
+    [super viewDidLoad];if(_desktopMode){[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(externalDisplayChanged:) name:LRExternalDisplayChangedNotification object:nil];[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(externalDisplayChanged:) name:NSUserDefaultsDidChangeNotification object:nil];}[LRRuntimeBridge desktopTrace:@"02 view" result:@"start" detail:[NSString stringWithFormat:@"viewDidLoad controller=%@",_desktopMode?@"desktop":_launchConfiguration?@"application":@"gui-test"]];self.view.backgroundColor=_desktopMode?UIColor.blackColor:UIColor.systemBackgroundColor;self.title=[LRRuntimeBridge activeEnvironmentIsKali]?@"Kali Applications":[LRRuntimeBridge activeEnvironmentIsUbuntu]?@"Ubuntu Applications":[LRRuntimeBridge activeEnvironmentIsDebian]?@"Debian Applications":[LRRuntimeBridge activeEnvironmentIsArch]?@"Arch Applications":[LRRuntimeBridge activeEnvironmentIsFedora]?@"Fedora Applications":@"Alpine Applications";_frameLock=[NSLock new];_compactControls=[NSMutableArray new];if(_desktopMode)self.title=@"LinuxRunner Desktop";
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Done" style:UIBarButtonItemStyleDone target:self action:@selector(done)];
 #if TARGET_OS_SIMULATOR
     // Simulator workflow driver (ManagerView): taps Done on the visible screen.
@@ -1327,8 +1514,8 @@ static NSString *DesktopDegradedNotice(NSString *state);
         [_stack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_stack.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
     ];
-    _duoStackConstraintsActive=NO;
-    [NSLayoutConstraint activateConstraints:_normalStackConstraints];
+    _duoStackConstraintsActive=_desktopMode;
+    [NSLayoutConstraint activateConstraints:_duoStackConstraintsActive?_duoStackConstraints:_normalStackConstraints];
     UIStackView *actions=[UIStackView new];actions.spacing=12;actions.distribution=UIStackViewDistributionFillEqually;
     for(NSArray *item in @[@[@"Install GUI Support",@"install"],@[@"Run X11 Test",@"runTest"],@[@"Run xterm",@"runXterm"]]){UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:item[0] forState:UIControlStateNormal];b.titleLabel.font=[UIFont systemFontOfSize:13];b.accessibilityIdentifier=item[0];[b addTarget:self action:NSSelectorFromString(item[1]) forControlEvents:UIControlEventTouchUpInside];[actions addArrangedSubview:b];}
     [_stack addArrangedSubview:actions];
@@ -1410,7 +1597,7 @@ static NSString *DesktopDegradedNotice(NSString *state);
             }
         }}}];
 }
-- (void)dealloc{NSUUID *source=_storageActivitySource;if(source)dispatch_async(dispatch_get_main_queue(),^{[LRGraphicalActivity.shared setActive:NO forSource:source];});[NSNotificationCenter.defaultCenter removeObserver:self];if(_exitObserver)[NSNotificationCenter.defaultCenter removeObserver:_exitObserver];[_client stop];[_metricsTimer invalidate];[_restartTimer invalidate];}
+- (void)dealloc{NSUUID *source=_storageActivitySource;if(source)dispatch_async(dispatch_get_main_queue(),^{[LRGraphicalActivity.shared setActive:NO forSource:source];});[NSNotificationCenter.defaultCenter removeObserver:self];if(_exitObserver)[NSNotificationCenter.defaultCenter removeObserver:_exitObserver];[_client stop];[_metricsTimer invalidate];[_restartTimer invalidate];[_resizeDebounceTimer invalidate];}
 - (void)message:(NSString *)text{_status.text=text;[LRRuntimeBridge logCategory:@"GUI" event:text];if(_desktopMode)[LRRuntimeBridge desktopTrace:@"status" result:@"info" detail:text];}
 #if TARGET_OS_SIMULATOR
 - (void)simulatorClose{if(self.viewIfLoaded.window)[self done];}
@@ -1932,6 +2119,8 @@ static NSString *LRSessionGraphicsMode(void){
     if(LRAudioBridge.enabled){int afd=socket(AF_INET,SOCK_STREAM,0);struct sockaddr_in a2={.sin_family=AF_INET,.sin_port=0};a2.sin_addr.s_addr=htonl(INADDR_LOOPBACK);socklen_t l2=sizeof a2;
         if(afd>=0&&!bind(afd,(struct sockaddr *)&a2,sizeof a2)&&!getsockname(afd,(struct sockaddr *)&a2,&l2)&&ntohs(a2.sin_port)!=port)_audioPort=ntohs(a2.sin_port);if(afd>=0)close(afd);}
     if(_desktopMode)_resolution.selectedSegmentIndex=LRRuntimeBridge.desktopResolutionIndex;
+    [self cancelPendingDynamicResize];
+    _lastRequestedResizeWidth=0;_lastRequestedResizeHeight=0;
     NSString *geometry=_desktopMode&&_resolution.selectedSegmentIndex==4?[self fitScreenGeometry]:@[@"640x480",@"800x600",@"1024x768",@"960x540"][_resolution.selectedSegmentIndex];
     unsigned gw=0,gh=0;if(sscanf(geometry.UTF8String,"%ux%u",&gw,&gh)==2)[LRRuntimeBridge setDesktopDisplayWidth:gw height:gh];   // KMS compositors use exactly this size
     NSInteger hidpiScale=[LRRuntimeBridge resolvedDesktopHiDPIScaleForNativeScale:[self fitTargetNativeScale] width:gw height:gh];
@@ -2014,7 +2203,8 @@ static NSString *DesktopDegradedNotice(NSString *state){
     NSString *geometry=_sessionURL?[NSString stringWithContentsOfURL:[_sessionURL URLByAppendingPathComponent:@"geometry"] encoding:NSUTF8StringEncoding error:nil]:nil;
     return @{@"state":state,@"alive":@(alive),@"connected":@(_client!=nil),@"geometry":geometry?:@"",@"user":_sessionGuestUser?:@"unknown",@"selectedUser":LRRuntimeBridge.defaultLinuxUser,@"root":LRRuntimeBridge.activeRootName,@"audio":[self audioSummary]};
 }
-// "Fit" chooses native physical pixels (points * nativeScale), clamped to
+// "Fit" chooses native physical pixels (points * nativeScale) matching the
+// actual visible desktop viewport orientation and aspect ratio, capped to
 // 2560x1600 (Metal/hardware) or 1600x1200 (software), aligned to 8-pixel bounds.
 - (BOOL)fitHardwareAccelerated{
     return _surface.metal!=nil||LRRuntimeBridge.desktopMetalPresentationEnabled||LRRuntimeBridge.virglActive;
@@ -2024,19 +2214,96 @@ static NSString *DesktopDegradedNotice(NSString *state){
     UIScreen *screen=target.window.screen?:self.view.window.screen?:UIScreen.mainScreen;
     return screen?screen.nativeScale:1.0;
 }
+- (CGSize)desktopTargetViewportSize{
+    if([self externalOutputActive]){
+        UIView *ext=LRCurrentExternalDisplay.view;
+        [ext layoutIfNeeded];
+        return ext.bounds.size;
+    }
+    if(_surface)[_surface layoutIfNeeded];
+    if(_duoLaptopActive){
+        if(_surface.duoTopRegion.size.width>=1&&_surface.duoTopRegion.size.height>=1)
+            return _surface.duoTopRegion.size;
+        UIWindow *window=self.view.window;
+        CGRect bounds=window?window.bounds:self.view.bounds;
+        UIEdgeInsets safe=window?window.safeAreaInsets:self.view.safeAreaInsets;
+        CGRect divisionRect=window?[self.view convertRect:_duoDivisionRect toView:window]:_duoDivisionRect;
+        lr_rect division={divisionRect.origin.x,divisionRect.origin.y,divisionRect.size.width,divisionRect.size.height};
+        lr_duo_laptop_layout duo;
+        if(lr_duo_compute_laptop_layout(bounds.size.width,bounds.size.height,
+            safe.top,safe.bottom,safe.left,safe.right,
+            _surface.pixelWidth,_surface.pixelHeight,
+            division,_surface.softwareKeyboardVisible,&duo))
+            return CGSizeMake(duo.top_region.w,duo.top_region.h);
+    }
+    CGSize s=_surface.bounds.size;
+    if(s.width<1||s.height<1)s=self.view.bounds.size;
+    return s;
+}
+- (void)computeFitWidth:(uint16_t *)outW height:(uint16_t *)outH forSize:(CGSize)viewportSize{
+    uint16_t W=960,H=540;
+    lr_desktop_viewport_geometry(viewportSize.width,viewportSize.height,[self fitTargetNativeScale],[self fitHardwareAccelerated],&W,&H);
+    if(outW)*outW=W;
+    if(outH)*outH=H;
+}
 - (NSString *)fitScreenGeometryForSize:(CGSize)viewportSize{
     uint16_t W=960,H=540;
-    lr_desktop_geometry_scaled(viewportSize.width,viewportSize.height,[self fitTargetNativeScale],[self fitHardwareAccelerated],&W,&H);
+    [self computeFitWidth:&W height:&H forSize:viewportSize];
     return [NSString stringWithFormat:@"%ux%u",W,H];
 }
 - (NSString *)fitScreenGeometry{
-    UIView *target=[self externalOutputActive]?LRCurrentExternalDisplay.view:_surface;
-    [target layoutIfNeeded];
-    CGSize s=target.bounds.size;
-    if(![self externalOutputActive]&&_duoLaptopActive&&_surface.duoTopRegion.size.width>=1&&_surface.duoTopRegion.size.height>=1)
-        s=_surface.duoTopRegion.size;
-    else if(s.width<1||s.height<1)s=self.view.bounds.size;
-    return [self fitScreenGeometryForSize:s];
+    return [self fitScreenGeometryForSize:[self desktopTargetViewportSize]];
+}
+- (void)cancelPendingDynamicResize{
+    [_resizeDebounceTimer invalidate];
+    _resizeDebounceTimer=nil;
+}
+- (void)scheduleDynamicDesktopResize{
+    if(!_desktopMode||_resolution.selectedSegmentIndex!=4)return;
+    if(!_sessionURL||_sessionTerminal.sessionPid<=0)return;
+    if(_surface.softwareKeyboardVisible&&!_duoLaptopActive)return;
+    [_resizeDebounceTimer invalidate];
+    __weak typeof(self) weak=self;
+    _resizeDebounceTimer=[NSTimer scheduledTimerWithTimeInterval:LR_RESIZE_DEBOUNCE_SECONDS repeats:NO block:^(NSTimer *timer){
+        (void)timer;
+        typeof(self) self=weak;
+        if(!self)return;
+        self.resizeDebounceTimer=nil;
+        [self applyDynamicDesktopResize];
+    }];
+}
+- (void)applyDynamicDesktopResize{
+    if(!_desktopMode||_resolution.selectedSegmentIndex!=4)return;
+    if(!_sessionURL||_sessionTerminal.sessionPid<=0)return;
+    if([NSFileManager.defaultManager fileExistsAtPath:[_sessionURL URLByAppendingPathComponent:@"stop"].path])return;
+    NSString *state=[NSString stringWithContentsOfURL:[_sessionURL URLByAppendingPathComponent:@"desktop-state"] encoding:NSUTF8StringEncoding error:nil];
+    if(![state containsString:@"ready=1"])return;
+    CGSize viewport=[self desktopTargetViewportSize];
+    if(viewport.width<1||viewport.height<1)return;
+    uint16_t targetW=0,targetH=0;
+    [self computeFitWidth:&targetW height:&targetH forSize:viewport];
+    uint16_t curW=_surface.pixelWidth,curH=_surface.pixelHeight;
+    if(!lr_desktop_resize_needed(curW,curH,targetW,targetH))return;
+    if(targetW==_lastRequestedResizeWidth&&targetH==_lastRequestedResizeHeight)return;
+    _lastRequestedResizeWidth=targetW;_lastRequestedResizeHeight=targetH;
+    [LRRuntimeBridge setDesktopDisplayWidth:targetW height:targetH];
+    NSString *geometry=[NSString stringWithFormat:@"%ux%u",targetW,targetH];
+    [geometry writeToURL:[_sessionURL URLByAppendingPathComponent:@"geometry"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSString *sessionDir=[NSString stringWithFormat:@"/home/mobile/Downloads/%@/%@",LRGUIFolder,_sessionURL.lastPathComponent];
+    NSString *resizeScript=[NSString stringWithFormat:@"/home/mobile/Downloads/%@/resize-display.sh",LRGUIFolder];
+    NSString *command=[NSString stringWithFormat:@"#!/bin/sh\nexec /bin/sh %@ %@ %u %u\n",ShellQuote(resizeScript),ShellQuote(sessionDir),targetW,targetH];
+    NSString *name=[NSString stringWithFormat:@"resize-%@.sh",NSUUID.UUID.UUIDString.lowercaseString];
+    NSString *guestPath=[NSString stringWithFormat:@"%@/requests/%@",sessionDir,name];
+    NSString *user=_sessionGuestUser?:@"root";
+    NSError *error=nil;
+    if(![LRRuntimeBridge writeDesktopRequest:[command dataUsingEncoding:NSUTF8StringEncoding] guestPath:[guestPath stringByAppendingString:@".pending"] user:user error:&error]||
+       ![LRRuntimeBridge publishDesktopRequest:guestPath user:user error:&error]){
+        _lastRequestedResizeWidth=0;_lastRequestedResizeHeight=0;
+        [LRRuntimeBridge logCategory:@"GUI_RESIZE" event:[NSString stringWithFormat:@"request-failed target=%ux%u error=%@",targetW,targetH,error.localizedDescription?:@"unknown"]];
+        return;
+    }
+    self.directScanoutForceFull=YES;
+    [LRRuntimeBridge logCategory:@"GUI_RESIZE" event:[NSString stringWithFormat:@"requested=%ux%u current=%ux%u viewport=%.0fx%.0f duo=%d",targetW,targetH,curW,curH,viewport.width,viewport.height,_duoLaptopActive]];
 }
 // iPad / hardware keyboard: app actions on Control-Option-Command, a combination
 // Linux desktops do not use, so every other key (Command is Super) still
@@ -2115,7 +2382,11 @@ static NSString *DesktopDegradedNotice(NSString *state){
     NSData *patch=LRFramebufferPatch(_pendingFrame,w,h,damage);
     _pendingDamage=(LRFrameDamage){0};_presentationPatchBytes+=patch.length;[_frameLock unlock];
     if(patch&&damage.width&&damage.height){
+        BOOL frameResized=(w!=_surface.pixelWidth||h!=_surface.pixelHeight);
         double submitted=received?LRGUIClock():0;[_surface presentPatch:patch width:w height:h damage:damage];[_surface noteFramePresented];
+        if(frameResized&&w==_lastRequestedResizeWidth&&h==_lastRequestedResizeHeight){
+            _lastRequestedResizeWidth=0;_lastRequestedResizeHeight=0;
+        }
         // Readiness depends on authenticated X11 component windows and actual
         // frame submission, never the wallpaper color or sampled pixel values.
         if(_desktopMode&&!_desktopPainted){_desktopPainted=YES;
@@ -2200,7 +2471,7 @@ static NSString *DesktopDegradedNotice(NSString *state){
     [_client start];
     if(_audioPort&&!_audio){_audio=[[LRAudioBridge alloc] initWithPort:_audioPort];[_audio start];}
     _metricsTimer=[NSTimer scheduledTimerWithTimeInterval:15 target:self selector:@selector(metrics) userInfo:nil repeats:YES];
-    [self message:_desktopMode?@"Starting or reconnecting to LinuxRunner Duo Desktop…":@"Starting Linux display…"];
+    [self message:_desktopMode?@"Starting or reconnecting to LinuxRunner Desktop…":@"Starting Linux display…"];
 }
 - (void)updateStartupStatus{
     if(!_client)return;
@@ -2215,7 +2486,7 @@ static NSString *DesktopDegradedNotice(NSString *state){
     }
     NSString *progress=mapped?@"Linux application window mapped":@"Waiting for Linux application window — keep this screen open";
     if(_desktopMode){NSString *desktopState=[NSString stringWithContentsOfURL:[_sessionURL URLByAppendingPathComponent:@"desktop-state"] encoding:NSUTF8StringEncoding error:nil];progress=[desktopState containsString:@"ready=1"]&&_desktopPainted?(DesktopDegradedNotice(desktopState)?:@"Desktop ready"):@"Starting desktop components — keep this screen open";
-        if([desktopState containsString:@"ready=1"]&&_desktopPainted&&_startState==LRStartSession){_startState=LRStartIdle;[self hideStartPanel];[self desktopStartLog:@"stage=painted components=verified"];}
+        if([desktopState containsString:@"ready=1"]&&_desktopPainted&&_startState==LRStartSession){_startState=LRStartIdle;[self hideStartPanel];[self desktopStartLog:@"stage=painted components=verified"];[self scheduleDynamicDesktopResize];}
         if([desktopState containsString:@"ready=1"]&&_desktopPainted)[self verifyDesktopInput];
         if(DesktopDegradedNotice(desktopState))progress=DesktopDegradedNotice(desktopState);
         if([desktopState containsString:@"ready=1"]&&_queuedDesktopApplication){NSDictionary *app=_queuedDesktopApplication;_queuedDesktopApplication=nil;[self launchDesktopApplication:app];}}
@@ -2248,6 +2519,8 @@ static NSString *DesktopDegradedNotice(NSString *state){
     if(_client)[self metrics];
     if(_sessionURL)[[NSData data] writeToURL:[_sessionURL URLByAppendingPathComponent:@"stop"] atomically:YES];
     [self stopDirectScanout];
+    [self cancelPendingDynamicResize];
+    _lastRequestedResizeWidth=0;_lastRequestedResizeHeight=0;
     [_surface releaseInput];[self resetModifierButtons];[_client stop];_client.frameHandler=nil;_client.damageFrameHandler=nil;_client.patchFrameHandler=nil;_client.statusHandler=nil;_client.cutTextHandler=nil;_client.cursorHandler=nil;_client.pointerPositionHandler=nil;[_surface setCursorShape:nil width:0 height:0 hotX:0 hotY:0];_client=nil;_surface.client=nil;
     [self updateStorageActivity];
     [_metricsTimer invalidate];_metricsTimer=nil;
@@ -2495,6 +2768,7 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
 }
 - (void)detachViewer{
     [self stopDirectScanout];
+    [self cancelPendingDynamicResize];
     [_surface releaseInput];[self resetModifierButtons];[_surface resignFirstResponder];
     _client.frameHandler=nil;_client.damageFrameHandler=nil;_client.patchFrameHandler=nil;_client.statusHandler=nil;_client.cutTextHandler=nil;_client.cursorHandler=nil;_client.pointerPositionHandler=nil;[_surface setCursorShape:nil width:0 height:0 hotX:0 hotY:0];[_client stop];_client=nil;_surface.client=nil;
     [self updateStorageActivity];
@@ -2593,10 +2867,11 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
 }
 - (void)syncDuoLaptopActivation{
     BOOL active=[self shouldUseDuoLaptopLayout];
-    if(self.isViewLoaded&&_normalStackConstraints&&_duoStackConstraints&&active!=_duoStackConstraintsActive){
-        _duoStackConstraintsActive=active;
-        [NSLayoutConstraint deactivateConstraints:active?_normalStackConstraints:_duoStackConstraints];
-        [NSLayoutConstraint activateConstraints:active?_duoStackConstraints:_normalStackConstraints];
+    BOOL fullBleed=_desktopMode||active;
+    if(self.isViewLoaded&&_normalStackConstraints&&_duoStackConstraints&&fullBleed!=_duoStackConstraintsActive){
+        _duoStackConstraintsActive=fullBleed;
+        [NSLayoutConstraint deactivateConstraints:fullBleed?_normalStackConstraints:_duoStackConstraints];
+        [NSLayoutConstraint activateConstraints:fullBleed?_duoStackConstraints:_normalStackConstraints];
         [self.view setNeedsLayout];
     }
     if(_surface)_surface.duoLaptopActive=active;
@@ -2627,6 +2902,7 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     BOOL changed=active!=_duoFoldActive||hingeOpen!=_duoHingeOpen||verticalEdge!=_duoVerticalEdge||!CGRectEqualToRect(division,_duoDivisionRect);
     if(!changed)return self.duoLaptopActive;
     BOOL foldToggled=active!=_duoFoldActive;
+    BOOL divisionChanged=!CGRectEqualToRect(division,_duoDivisionRect);
     _duoFoldActive=active;_duoDivisionRect=division;_duoHingeOpen=hingeOpen;_duoVerticalEdge=verticalEdge;
     [self syncDuoLaptopActivation];
     if(self.isViewLoaded&&!CGRectIsEmpty(self.view.bounds))[self.view layoutIfNeeded];
@@ -2639,12 +2915,21 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
         if(_client)[_client requestFullUpdate];
         [LRRuntimeBridge logCategory:@"DUO_FOLD" event:[NSString stringWithFormat:@"laptop-fold=%d laptop-active=%d hinge-open=%d vertical-edge=%ld division=%.0f,%.0f %.0fx%.0f",active,self.duoLaptopActive,hingeOpen,(long)verticalEdge,division.origin.x,division.origin.y,division.size.width,division.size.height]];
     }
+    if(foldToggled||divisionChanged)[self scheduleDynamicDesktopResize];
     return self.duoLaptopActive;
 }
 - (void)viewDidLayoutSubviews{
     [super viewDidLayoutSubviews];
     [self syncDuoLaptopActivation];
-    if(_desktopMode)[self applyDuoFoldGeometry];
+    if(_desktopMode){
+        [self applyDuoFoldGeometry];
+        CGSize vp=[self desktopTargetViewportSize];
+        if(vp.width>=1&&vp.height>=1&&
+           (fabs(vp.width-_lastObservedViewportSize.width)>1.0||fabs(vp.height-_lastObservedViewportSize.height)>1.0)){
+            _lastObservedViewportSize=vp;
+            [self scheduleDynamicDesktopResize];
+        }
+    }
 }
 - (void)viewSafeAreaInsetsDidChange{
     [super viewSafeAreaInsetsDidChange];
@@ -2654,13 +2939,22 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
     if(_desktopMode){
         id automatic=[NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerDesktop.autoFullscreen"];
+        __weak typeof(self) weak=self;
         [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext>c){
+            (void)c;
+            typeof(self) self=weak;if(!self)return;
             if(!automatic||[automatic boolValue])[self setImmersive:size.width>size.height];
             [self syncDuoLaptopActivation];
             [self applyDuoFoldGeometry];
             self.directScanoutForceFull=YES;
             if(self.client)[self.client requestFullUpdate];
-        } completion:nil];
+        } completion:^(id<UIViewControllerTransitionCoordinatorContext>c){
+            (void)c;
+            typeof(self) self=weak;if(!self)return;
+            [self syncDuoLaptopActivation];
+            [self applyDuoFoldGeometry];
+            [self scheduleDynamicDesktopResize];
+        }];
     }
 }
 - (NSDictionary *)desktopControlState {

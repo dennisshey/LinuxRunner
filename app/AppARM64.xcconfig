@@ -7,10 +7,10 @@ MARKETING_VERSION = 1.1.3
 CURRENT_PROJECT_VERSION = 915
 LINUXRUNNER_DIAGNOSTIC = NO
 
-// LinuxRunner Duo identity and native environment manager. Override root bundle
+// LinuxRunner identity and native environment manager. Override root bundle
 // identifier and DEVELOPMENT_TEAM in Xcode or via scripts/build-ipa.sh.
 PRODUCT_NAME = LinuxRunner
-LINUXRUNNER_DISPLAY_NAME = LinuxRunner Duo
+LINUXRUNNER_DISPLAY_NAME = LinuxRunner
 PRODUCT_MODULE_NAME = LinuxRunner
 IPHONEOS_DEPLOYMENT_TARGET = 15.0
 ARCHS = arm64

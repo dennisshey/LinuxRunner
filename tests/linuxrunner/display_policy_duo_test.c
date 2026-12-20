@@ -263,11 +263,139 @@ static void test_duo_laptop_layout(void) {
                                          2520, 1288, division, true, &layout));
 }
 
+static void test_viewport_dynamic_resolution(void) {
+    uint16_t w = 0, h = 0;
+
+    // 1) Unfolded landscape viewports: match wide aspect ratio, no 4:3 pillarboxing.
+    struct { double vw, vh, scale; bool hw; } cases[] = {
+        // Unfolded wide phone landscape @ 3x (HW)
+        {852.0, 393.0, 3.0, true},
+        {932.0, 430.0, 3.0, true},
+        // Unfolded Duo / tablet landscape (HW & SW)
+        {1000.0, 750.0, 3.0, true},
+        {1366.0, 1024.0, 2.0, true},
+        {1000.0, 750.0, 3.0, false},
+        // External monitor landscape
+        {1920.0, 1080.0, 1.0, true},
+        {3840.0, 2160.0, 1.0, true},
+        // Unfolded portrait viewports (must preserve portrait orientation!)
+        {393.0, 852.0, 3.0, true},
+        {768.0, 1024.0, 2.0, true},
+        {840.0, 900.0, 3.0, true},
+        {393.0, 852.0, 3.0, false},
+        // Half-folded Duo top panes (~2:1 wide, HW & SW)
+        {840.0, 410.0, 3.0, true},
+        {900.0, 420.0, 3.0, true},
+        {784.0, 410.0, 3.0, true},
+        {840.0, 410.0, 3.0, false},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        lr_desktop_viewport_geometry(cases[i].vw, cases[i].vh, cases[i].scale, cases[i].hw, &w, &h);
+        uint16_t max_w = cases[i].hw ? LR_FIT_HW_MAX_WIDTH : LR_FIT_SW_MAX_WIDTH;
+        uint16_t max_h = cases[i].hw ? LR_FIT_HW_MAX_HEIGHT : LR_FIT_SW_MAX_HEIGHT;
+        assert(w >= LR_FIT_MIN_WIDTH && w <= max_w);
+        assert(h >= LR_FIT_MIN_HEIGHT && h <= max_h);
+        assert(w % 8 == 0 && h % 8 == 0);
+        // Orientation must match viewport.
+        if (cases[i].vw > cases[i].vh) assert(w > h);
+        else if (cases[i].vh > cases[i].vw) assert(h > w);
+        // Aspect ratio must closely match the viewport (no 4:3 fallback).
+        double vp_aspect = cases[i].vw / cases[i].vh;
+        double out_aspect = (double)w / (double)h;
+        assert(fabs(out_aspect - vp_aspect) / vp_aspect < 0.02);
+    }
+
+    // Specific Duo half-folded top pane check (~2.05:1 must not collapse to 4:3).
+    lr_desktop_viewport_geometry(840.0, 410.0, 3.0, true, &w, &h);
+    assert(w == 2520 && h == 1232);
+    assert((double)w / (double)h > 1.9);
+
+    // Unfolded portrait Duo check (840x900 @ 3x -> 1496x1600, fits 2560x1600).
+    lr_desktop_viewport_geometry(840.0, 900.0, 3.0, true, &w, &h);
+    assert(w == 1496 && h == 1600);
+
+    // Minimum clamping, extreme overflow, and invalid inputs.
+    lr_desktop_viewport_geometry(100.0, 50.0, 1.0, true, &w, &h);
+    assert(w == 320 && h == 240);
+    lr_desktop_viewport_geometry(1e308, 1.0, 3.0, true, &w, &h);
+    assert(w == 2560 && h == 240);
+    lr_desktop_viewport_geometry(0.0, 400.0, 3.0, true, &w, &h);
+    assert(w == 960 && h == 540);
+    lr_desktop_viewport_geometry(NAN, 400.0, 2.0, true, &w, &h);
+    assert(w == 960 && h == 540);
+}
+
+static void test_dynamic_resize_policy(void) {
+    // Identical or within 8px tolerance does not re-trigger resize.
+    assert(!lr_desktop_resize_needed(2520, 1232, 2520, 1232));
+    assert(!lr_desktop_resize_needed(2520, 1232, 2528, 1232));
+    assert(!lr_desktop_resize_needed(2520, 1232, 2520, 1224));
+
+    // Fold / unfold / rotation transitions trigger resize.
+    assert(lr_desktop_resize_needed(1496, 1600, 2520, 1232));
+    assert(lr_desktop_resize_needed(2520, 1232, 1496, 1600));
+    assert(lr_desktop_resize_needed(2552, 1176, 736, 1600));
+    assert(lr_desktop_resize_needed(0, 0, 2520, 1232));
+
+    // Invalid or odd target dimensions rejected.
+    assert(!lr_desktop_resize_needed(960, 540, 2568, 1200));
+    assert(!lr_desktop_resize_needed(960, 540, 1200, 1608));
+    assert(!lr_desktop_resize_needed(960, 540, 300, 240));
+    assert(!lr_desktop_resize_needed(960, 540, 1001, 600));
+    assert(!lr_desktop_resize_needed(960, 540, 1000, 601));
+}
+
+static void test_trackpad_scroll_and_tap_drag(void) {
+    lr_scroll_accumulator acc = {0.0, 0.0};
+    int sx = 0, sy = 0;
+
+    // Sub-threshold deltas accumulate smoothly without firing prematurely.
+    assert(!lr_trackpad_scroll_step(&acc, 0.0, -5.0, 1.0, &sx, &sy) && sx == 0 && sy == 0);
+    assert(!lr_trackpad_scroll_step(&acc, 0.0, -5.0, 1.0, &sx, &sy) && sx == 0 && sy == 0);
+    // Total -15.0 crosses 14.0 threshold -> 1 downward scroll step, -1.0 remainder kept.
+    assert(lr_trackpad_scroll_step(&acc, 0.0, -5.0, 1.0, &sx, &sy) && sx == 0 && sy == -1);
+    assert(fabs(acc.accum_y - (-1.0)) < 1e-9);
+
+    // Horizontal and vertical scroll simultaneously.
+    assert(lr_trackpad_scroll_step(&acc, 29.0, 15.0, 1.0, &sx, &sy));
+    assert(sx == 2 && sy == 1);
+    assert(fabs(acc.accum_x - 1.0) < 1e-9);
+    assert(fabs(acc.accum_y - 0.0) < 1e-9);
+
+    // Gain 2.0 halves threshold to 7.0pt per step.
+    acc = (lr_scroll_accumulator){0.0, 0.0};
+    assert(lr_trackpad_scroll_step(&acc, -14.5, 7.5, 2.0, &sx, &sy));
+    assert(sx == -2 && sy == 1);
+
+    // Invalid gain falls back to 1.0; huge delta is clamped to LR_TRACKPAD_SCROLL_MAX_EVENTS.
+    acc = (lr_scroll_accumulator){0.0, 0.0};
+    assert(lr_trackpad_scroll_step(&acc, 500.0, -500.0, NAN, &sx, &sy));
+    assert(sx == LR_TRACKPAD_SCROLL_MAX_EVENTS && sy == -LR_TRACKPAD_SCROLL_MAX_EVENTS);
+    assert(fabs(acc.accum_x) < LR_TRACKPAD_SCROLL_STEP_PT);
+    assert(fabs(acc.accum_y) < LR_TRACKPAD_SCROLL_STEP_PT);
+
+    // Non-finite inputs are ignored cleanly.
+    assert(!lr_trackpad_scroll_step(&acc, NAN, 10.0, 1.0, &sx, &sy) && sx == 0 && sy == 0);
+    assert(!lr_trackpad_scroll_step(&acc, 10.0, INFINITY, 1.0, &sx, &sy) && sx == 0 && sy == 0);
+    assert(!lr_trackpad_scroll_step(NULL, 10.0, 10.0, 1.0, &sx, &sy));
+
+    // Double-tap-and-drag arming window and spatial proximity.
+    assert(lr_trackpad_tap_should_arm_drag(10.0, 10.18, 100.0, 100.0, 112.0, 108.0));
+    assert(!lr_trackpad_tap_should_arm_drag(10.0, 10.40, 100.0, 100.0, 100.0, 100.0)); // too late
+    assert(!lr_trackpad_tap_should_arm_drag(10.0, 10.10, 100.0, 100.0, 150.0, 100.0)); // too far
+    assert(!lr_trackpad_tap_should_arm_drag(0.0, 10.10, 100.0, 100.0, 100.0, 100.0));  // no prior tap
+    assert(!lr_trackpad_tap_should_arm_drag(10.0, 9.90, 100.0, 100.0, 100.0, 100.0));  // clock backwards
+    assert(!lr_trackpad_tap_should_arm_drag(NAN, 10.10, 100.0, 100.0, 100.0, 100.0));
+}
+
 int main(void) {
     test_retina_fit_geometry();
+    test_viewport_dynamic_resolution();
+    test_dynamic_resize_policy();
+    test_trackpad_scroll_and_tap_drag();
     test_resolution_and_hidpi_defaults();
     test_duo_fold_detection();
     test_duo_laptop_layout();
-    puts("DISPLAY_POLICY_DUO_PASS retina-fit, default-res, hidpi, duo-fold, duo-layout");
+    puts("DISPLAY_POLICY_DUO_PASS retina-fit, viewport-fit, dynamic-resize, trackpad-scroll, default-res, hidpi, duo-fold, duo-layout");
     return 0;
 }
