@@ -31,8 +31,16 @@ enum { LRAudioPrebuffer = LRAudioRate * 6 / 100 };  // after running dry, resume
 }
 
 + (BOOL)enabled {
+    // Headless iOS Simulator CoreAudio can abort the process with
+    // "Initialize: RPC timeout. Apparently deadlocked." when Open Desktop
+    // starts AVAudioSession / AVAudioEngine. Keep physical-device audio
+    // unchanged; Simulator playback stays off.
+#if TARGET_OS_SIMULATOR
+    return NO;
+#else
     id value = [NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerAudio.enabled"];
     return value ? [value boolValue] : YES;
+#endif
 }
 
 - (instancetype)initWithPort:(uint16_t)port {
@@ -48,6 +56,9 @@ enum { LRAudioPrebuffer = LRAudioRate * 6 / 100 };  // after running dry, resume
 - (void)dealloc { [_engine stop]; free(_ring); }
 
 - (void)start {
+#if TARGET_OS_SIMULATOR
+    return;
+#endif
     if (_reader || !_ring) return;
     atomic_store(&_stopped, false);
     _reader = [[NSThread alloc] initWithTarget:self selector:@selector(readLoop) object:nil];
@@ -154,6 +165,9 @@ enum { LRAudioPrebuffer = LRAudioRate * 6 / 100 };  // after running dry, resume
 }
 
 - (void)startEngine {
+#if TARGET_OS_SIMULATOR
+    return;
+#endif
     if (_engineRunning || atomic_load(&_stopped) || !LRAudioBridge.enabled) return;
     NSError *error = nil;
 #if TARGET_OS_IPHONE

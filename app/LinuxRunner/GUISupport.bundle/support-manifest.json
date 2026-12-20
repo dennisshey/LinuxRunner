@@ -94,7 +94,7 @@
     },
     {
       "name": "desktop-configure.sh",
-      "sha256": "83838414b01d826056b063b1b39ee097a7fbfed4e75cea316534b0294ef0a749",
+      "sha256": "e1b59a155df7659b983e9a6c788aeeffbd8b844b281aceb2a1371d5b1990c0af",
       "mode": "0755"
     },
     {
@@ -109,7 +109,7 @@
     },
     {
       "name": "desktop-openbox.xml",
-      "sha256": "6a10746ebf2b9dde9de6d71cbe53d46816997ad941bf4e3ffaffefc539314ec2",
+      "sha256": "e54f444d09850c51e691d1ac2ef73164689233f3328e96e42b7c79b874ce1727",
       "mode": "0644"
     },
     {
