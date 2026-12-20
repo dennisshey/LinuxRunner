@@ -617,9 +617,13 @@ if [ "$xorg_gpu" = 1 ] && [ "$(cat "$session/direct-scanout" 2>/dev/null || true
 fi
 echo "GUI_VNC: timing=$vnc_timing options=$vnc_timing_options"
 vnc_lifetime="-once -timeout 60"
+vnc_xrandr_option=
 # -shared: RDP Mode's local bridge (modes.sh) views the same desktop
 # alongside the app; still localhost-only and password protected.
-[ "$mode" != desktop ] || vnc_lifetime="-forever -shared"
+if [ "$mode" = desktop ]; then
+    vnc_lifetime="-forever -shared"
+    vnc_xrandr_option="-xrandr resize"
+fi
 # Clipboard: only the CLIPBOARD selection (explicit copy, e.g. Ctrl+C) is
 # offered to the app, which keeps it until the user copies it to iOS; PRIMARY
 # (mere selection) is not synced.
@@ -644,7 +648,7 @@ start_transport() {
         unset WAYLAND_DISPLAY
         export XDG_SESSION_TYPE=x11
         echo 'GUI_TRANSPORT: backend=x11 WAYLAND_DISPLAY=unset'
-        exec $capture_launcher "$(command -v x11vnc)" -norc -display "$DISPLAY" -auth "$XAUTHORITY" -localhost -no6 -rfbport "$port" -passwdfile "$session/password" $vnc_lifetime $vnc_shm_option $vnc_timing_options -noxrecord -noscr -noprimary $vnc_cursor_option -nolookup $input_option "$xkb"
+        exec $capture_launcher "$(command -v x11vnc)" -norc -display "$DISPLAY" -auth "$XAUTHORITY" -localhost -no6 -rfbport "$port" -passwdfile "$session/password" $vnc_lifetime ${vnc_xrandr_option:-} $vnc_shm_option $vnc_timing_options -noxrecord -noscr -noprimary $vnc_cursor_option -nolookup $input_option "$xkb"
     ) >> "$session/display.log" 2>&1 & vpid=$!
 }
 : > "$session/display.log"; start_transport

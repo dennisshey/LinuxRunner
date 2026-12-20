@@ -12,6 +12,7 @@ struct DuoFoldObservedController: View {
             DuoFoldReaderView(controller: controller)
         } else {
             NativeController(controller: controller)
+                .ignoresSafeArea(.container, edges: .all)
         }
     }
 }
@@ -32,11 +33,11 @@ private struct DuoFoldReaderView: View {
     @State private var foldRevision = 0
     @State private var hingeOpen = false
     @State private var hingeStatus: DeviceHinge.Status?
-    @State private var isFolded = false
     @State private var isDuoLaptopActive = false
 
     var body: some View {
         NativeController(controller: controller)
+            .ignoresSafeArea(.container, edges: .all)
             .ignoresSafeArea(.keyboard, edges: isDuoLaptopActive ? .all : [])
             .background {
                 GeometryReader { proxy in
@@ -50,13 +51,11 @@ private struct DuoFoldReaderView: View {
                     )
                     Color.clear
                         .onChange(of: snapshot, initial: true) { _, next in
-                            isFolded = next.active
                             isDuoLaptopActive = Self.deliver(next, to: controller)
                         }
                 }
-                .ignoresSafeArea(.keyboard)
+                .ignoresSafeArea(.all)
             }
-            .modifier(DuoUnderVerticalBar(isOn: hingeOpen && !isFolded))
             .onReceive(NotificationCenter.default.publisher(
                 for: Notification.Name("LRGUIDuoLaptopActiveDidChangeNotification"),
                 object: Self.guiController(from: controller)
@@ -111,20 +110,5 @@ private struct DuoFoldReaderView: View {
             hingeOpen: snapshot.hingeOpen,
             verticalEdge: snapshot.verticalEdge
         )
-    }
-}
-
-@available(iOS 27.1, *)
-private struct DuoUnderVerticalBar: ViewModifier {
-    let isOn: Bool
-    @Environment(\.toolbarVerticalEdge) private var verticalEdge
-
-    func body(content: Content) -> some View {
-        content.ignoresSafeArea(.container, edges: edges)
-    }
-
-    private var edges: Edge.Set {
-        guard isOn, let verticalEdge else { return [] }
-        return verticalEdge == .leading ? .leading : .trailing
     }
 }

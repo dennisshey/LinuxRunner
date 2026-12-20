@@ -120,6 +120,121 @@ static inline void lr_desktop_geometry_scaled(double w, double h, double native_
 static inline void lr_desktop_geometry(double w, double h, uint16_t *width, uint16_t *height) {
     lr_desktop_geometry_scaled(w, h, 1.0, false, width, height);
 }
+// Orientation-preserving Fit geometry matching the actual visible viewport's
+// aspect ratio (unfolded landscape, unfolded portrait, or Duo half-folded top
+// pane), in native physical pixels (points * native_scale), capped to hardware
+// (2560x1600) or software (1600x1200) bounds and aligned to multiples of 8.
+static inline void lr_desktop_viewport_geometry(double w, double h, double native_scale,
+                                                bool hardware_accelerated,
+                                                uint16_t *width, uint16_t *height) {
+    if (!width || !height) return;
+    if (!isfinite(w) || !isfinite(h) || w < 1.0 || h < 1.0) {
+        *width = 960; *height = 540; return;
+    }
+    double scale = (isfinite(native_scale) && native_scale >= 1.0 && native_scale <= 4.0)
+                       ? native_scale : 1.0;
+    double max_w = hardware_accelerated ? (double)LR_FIT_HW_MAX_WIDTH : (double)LR_FIT_SW_MAX_WIDTH;
+    double max_h = hardware_accelerated ? (double)LR_FIT_HW_MAX_HEIGHT : (double)LR_FIT_SW_MAX_HEIGHT;
+    double pw = w * scale;
+    double ph = h * scale;
+    double fit_w, fit_h;
+    if (!isfinite(pw) || !isfinite(ph)) {
+        double aspect = w / h;
+        if (!isfinite(aspect) || aspect <= 0.0) {
+            fit_w = max_w;
+            fit_h = (double)LR_FIT_MIN_HEIGHT;
+        } else if (aspect >= max_w / max_h) {
+            fit_w = max_w;
+            fit_h = max_w / aspect;
+        } else {
+            fit_h = max_h;
+            fit_w = max_h * aspect;
+        }
+    } else {
+        double down = fmin(1.0, fmin(max_w / pw, max_h / ph));
+        fit_w = pw * down;
+        fit_h = ph * down;
+    }
+    unsigned uw = (unsigned)llround(fit_w / 8.0) * 8u;
+    unsigned uh = (unsigned)llround(fit_h / 8.0) * 8u;
+    unsigned cap_w = ((unsigned)max_w / 8u) * 8u;
+    unsigned cap_h = ((unsigned)max_h / 8u) * 8u;
+    bool portrait = w < h;
+    unsigned min_w = portrait ? LR_FIT_MIN_HEIGHT : LR_FIT_MIN_WIDTH;
+    unsigned min_h = portrait ? LR_FIT_MIN_WIDTH : LR_FIT_MIN_HEIGHT;
+    if (uw < min_w) uw = min_w;
+    if (uh < min_h) uh = min_h;
+    if (uw > cap_w) uw = cap_w;
+    if (uh > cap_h) uh = cap_h;
+    *width = (uint16_t)uw;
+    *height = (uint16_t)uh;
+}
+#define LR_RESIZE_DEBOUNCE_SECONDS 0.30
+#define LR_RESIZE_TOLERANCE_PX 8
+static inline bool lr_desktop_resize_needed(uint16_t cur_w, uint16_t cur_h,
+                                            uint16_t target_w, uint16_t target_h) {
+    uint16_t min_w = target_w < target_h ? LR_FIT_MIN_HEIGHT : LR_FIT_MIN_WIDTH;
+    uint16_t min_h = target_w < target_h ? LR_FIT_MIN_WIDTH : LR_FIT_MIN_HEIGHT;
+    if (target_w < min_w || target_h < min_h ||
+        target_w > LR_FIT_HW_MAX_WIDTH || target_h > LR_FIT_HW_MAX_HEIGHT)
+        return false;
+    if ((target_w & 1u) || (target_h & 1u))
+        return false;
+    int dw = (int)target_w - (int)cur_w;
+    int dh = (int)target_h - (int)cur_h;
+    if (dw < 0) dw = -dw;
+    if (dh < 0) dh = -dh;
+    return dw > LR_RESIZE_TOLERANCE_PX || dh > LR_RESIZE_TOLERANCE_PX;
+}
+// Laptop trackpad gesture thresholds and fractional two-finger scroll accumulator.
+typedef struct {
+    double accum_x;
+    double accum_y;
+} lr_scroll_accumulator;
+#define LR_TRACKPAD_SCROLL_STEP_PT 14.0
+#define LR_TRACKPAD_SCROLL_MAX_EVENTS 6
+#define LR_TRACKPAD_TAP_MAX_DURATION 0.28
+#define LR_TRACKPAD_MULTITAP_MAX_DURATION 0.32
+#define LR_TRACKPAD_TAP_SLOP_PT 10.0
+#define LR_TRACKPAD_DOUBLE_TAP_WINDOW 0.30
+#define LR_TRACKPAD_DOUBLE_TAP_MAX_DIST 36.0
+static inline bool lr_trackpad_scroll_step(lr_scroll_accumulator *acc,
+                                           double dx, double dy,
+                                           double gain,
+                                           int *out_steps_x,
+                                           int *out_steps_y) {
+    if (!acc || !out_steps_x || !out_steps_y) return false;
+    *out_steps_x = 0;
+    *out_steps_y = 0;
+    if (!isfinite(dx) || !isfinite(dy)) return false;
+    double g = lr_input_gain(gain, 1.0);
+    double threshold = LR_TRACKPAD_SCROLL_STEP_PT / g;
+    acc->accum_x += dx;
+    acc->accum_y += dy;
+    int sx = (int)(acc->accum_x / threshold);
+    int sy = (int)(acc->accum_y / threshold);
+    if (sx > LR_TRACKPAD_SCROLL_MAX_EVENTS) sx = LR_TRACKPAD_SCROLL_MAX_EVENTS;
+    if (sx < -LR_TRACKPAD_SCROLL_MAX_EVENTS) sx = -LR_TRACKPAD_SCROLL_MAX_EVENTS;
+    if (sy > LR_TRACKPAD_SCROLL_MAX_EVENTS) sy = LR_TRACKPAD_SCROLL_MAX_EVENTS;
+    if (sy < -LR_TRACKPAD_SCROLL_MAX_EVENTS) sy = -LR_TRACKPAD_SCROLL_MAX_EVENTS;
+    acc->accum_x -= (double)sx * threshold;
+    acc->accum_y -= (double)sy * threshold;
+    if (fabs(acc->accum_x) >= threshold) acc->accum_x = fmod(acc->accum_x, threshold);
+    if (fabs(acc->accum_y) >= threshold) acc->accum_y = fmod(acc->accum_y, threshold);
+    *out_steps_x = sx;
+    *out_steps_y = sy;
+    return sx != 0 || sy != 0;
+}
+static inline bool lr_trackpad_tap_should_arm_drag(double last_tap_time, double now,
+                                                   double last_x, double last_y,
+                                                   double x, double y) {
+    if (!isfinite(last_tap_time) || !isfinite(now) || last_tap_time <= 0.0) return false;
+    double dt = now - last_tap_time;
+    if (dt < 0.0 || dt > LR_TRACKPAD_DOUBLE_TAP_WINDOW) return false;
+    if (!isfinite(last_x) || !isfinite(last_y) || !isfinite(x) || !isfinite(y)) return false;
+    double dx = x - last_x, dy = y - last_y;
+    return (dx * dx + dy * dy) <= (LR_TRACKPAD_DOUBLE_TAP_MAX_DIST * LR_TRACKPAD_DOUBLE_TAP_MAX_DIST);
+}
 enum {
     LR_HIDPI_AUTO = 0,
     LR_HIDPI_1X = 1,

@@ -215,7 +215,7 @@ int main(int argc, char **argv) {
     QCommandLineParser parser;
     parser.addHelpOption();
     parser.addOption(QCommandLineOption(QStringLiteral("name"), QStringLiteral("Actual KWin virtual monitor name"), QStringLiteral("name"), QStringLiteral("LinuxRunner")));
-    parser.addOption(QCommandLineOption(QStringLiteral("resolution"), QStringLiteral("Landscape framebuffer size"), QStringLiteral("WxH"), QStringLiteral("1280x800")));
+    parser.addOption(QCommandLineOption(QStringLiteral("resolution"), QStringLiteral("Framebuffer size"), QStringLiteral("WxH"), QStringLiteral("1280x800")));
     parser.addOption(QCommandLineOption(QStringLiteral("port"), QStringLiteral("Loopback RFB port"), QStringLiteral("port")));
     parser.addOption(QCommandLineOption(QStringLiteral("password-file"), QStringLiteral("Private eight-byte session password file"), QStringLiteral("path")));
     parser.process(app);
@@ -223,8 +223,10 @@ int main(int argc, char **argv) {
     bool portOk=false, widthOk=false, heightOk=false;
     const int port=parser.value("port").toInt(&portOk);
     const int width=dimensions.value(0).toInt(&widthOk), height=dimensions.value(1).toInt(&heightOk);
-    if (getuid()==0 || dimensions.size()!=2 || !widthOk || !heightOk || width<320 || height<240 || width<height || width>2560 || height>1600 || !portOk || port<1024 || port>65535) {
-        qCritical("PLASMA_BRIDGE: invalid identity, landscape geometry or port"); return 2;
+    const int minWidth = width < height ? 240 : 320;
+    const int minHeight = width < height ? 320 : 240;
+    if (getuid()==0 || dimensions.size()!=2 || !widthOk || !heightOk || width<minWidth || height<minHeight || width>2560 || height>1600 || !portOk || port<1024 || port>65535) {
+        qCritical("PLASMA_BRIDGE: invalid identity, geometry or port"); return 2;
     }
     QFile passwordFile(parser.value("password-file"));
     const QFileInfo passwordInfo(passwordFile);

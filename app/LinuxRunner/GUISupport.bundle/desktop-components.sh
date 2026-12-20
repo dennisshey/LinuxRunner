@@ -711,7 +711,7 @@ echo "environment=$environment" >> "$session/desktop-state.new"
 mv "$session/desktop-state.new" "$session/desktop-state"
 echo "DESKTOP_STARTUP: ready=$(sed -n 's/^ready=//p' "$session/desktop-state") wm=PASS panel=$([ -n "$panel" ] && echo PASS || echo FAILED) surface=$([ -n "$surface" ] && echo PASS || echo FAILED) ready_after=$(( $(date +%s) - started ))s rendering=requires-frame-observation"
 mkdir -p "$session/requests"
-health_tick=0
+health_tick=0 resize_pid=
 while [ ! -e "$session/stop" ]; do
  supervise DESKTOP_SESSION
  health_tick=$((health_tick+1))
@@ -722,12 +722,35 @@ while [ ! -e "$session/stop" ]; do
    mv "$session/desktop-state.new" "$session/desktop-state"
   fi
  fi
- # launch-*: applications; input-*: the app's pointer round-trip readiness probe.
+ # launch-*: applications; input-*: pointer probe.
  for request in "$session"/requests/launch-*.sh "$session"/requests/input-*.sh; do
   [ -f "$request" ] && [ ! -L "$request" ] || continue
   name=${request##*/}; mv "$request" "$request.running"
   (code=0; /bin/sh "$request.running" >> "$session/application.log" 2>&1 || code=$?; printf '%s\n' "$code" > "$session/requests/$name.result"; rm -f "$request.running") &
   echo "DESKTOP_LAUNCH: request=$name started"
  done
+ # resize-*: live viewport resize (serialized and coalesced; latest pending size wins).
+ if [ -n "$resize_pid" ] && ! kill -0 "$resize_pid" 2>/dev/null; then
+  wait "$resize_pid" 2>/dev/null || true
+  resize_pid=
+ fi
+ for request in "$session"/requests/resize-*.sh; do
+  [ -f "$request" ] && [ ! -L "$request" ] || continue
+  if [ -f "$session/requests/.resize-pending.name" ]; then
+   prev_name=$(cat "$session/requests/.resize-pending.name" 2>/dev/null || true)
+   [ -z "$prev_name" ] || printf '0\n' > "$session/requests/$prev_name.result"
+  fi
+  name=${request##*/}
+  mv "$request" "$session/requests/.resize-pending.sh"
+  printf '%s\n' "$name" > "$session/requests/.resize-pending.name"
+ done
+ if [ -z "$resize_pid" ] && [ -f "$session/requests/.resize-pending.sh" ]; then
+  resize_name=$(cat "$session/requests/.resize-pending.name" 2>/dev/null || echo resize)
+  rm -f "$session/requests/.resize-pending.name"
+  mv "$session/requests/.resize-pending.sh" "$session/requests/.resize-active.sh"
+  (code=0; /bin/sh "$session/requests/.resize-active.sh" >> "$session/application.log" 2>&1 || code=$?; printf '%s\n' "$code" > "$session/requests/$resize_name.result"; rm -f "$session/requests/.resize-active.sh") &
+  resize_pid=$!
+  echo "DESKTOP_RESIZE: request=$resize_name started"
+ fi
  sleep .5
 done
