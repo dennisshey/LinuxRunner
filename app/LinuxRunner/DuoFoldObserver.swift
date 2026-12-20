@@ -36,35 +36,39 @@ private struct DuoFoldReaderView: View {
     @State private var isDuoLaptopActive = false
 
     var body: some View {
-        GeometryReader { proxy in
-            let _ = foldRevision
-            let division = Self.laptopDivision(in: proxy)
-            let snapshot = DuoFoldSnapshot(
-                active: division != nil,
-                division: division ?? .zero,
-                hingeOpen: hingeOpen,
-                verticalEdge: Self.edgeCode(verticalEdge)
-            )
-            NativeController(controller: controller)
-                .onChange(of: snapshot, initial: true) { _, next in
-                    isFolded = next.active
-                    isDuoLaptopActive = Self.deliver(next, to: controller)
+        NativeController(controller: controller)
+            .ignoresSafeArea(.keyboard, edges: isDuoLaptopActive ? .all : [])
+            .background {
+                GeometryReader { proxy in
+                    let _ = foldRevision
+                    let division = Self.laptopDivision(in: proxy)
+                    let snapshot = DuoFoldSnapshot(
+                        active: division != nil,
+                        division: division ?? .zero,
+                        hingeOpen: hingeOpen,
+                        verticalEdge: Self.edgeCode(verticalEdge)
+                    )
+                    Color.clear
+                        .onChange(of: snapshot, initial: true) { _, next in
+                            isFolded = next.active
+                            isDuoLaptopActive = Self.deliver(next, to: controller)
+                        }
                 }
-        }
-        .ignoresSafeArea(.keyboard, edges: isDuoLaptopActive ? .all : [])
-        .modifier(DuoUnderVerticalBar(isOn: hingeOpen && !isFolded))
-        .onReceive(NotificationCenter.default.publisher(
-            for: Notification.Name("LRGUIDuoLaptopActiveDidChangeNotification"),
-            object: Self.guiController(from: controller)
-        )) { _ in
-            isDuoLaptopActive = Self.guiController(from: controller)?.duoLaptopActive ?? false
-        }
-        .onHingeChange { _, new in
-            guard let hinge = new.hinge, hinge.status != hingeStatus else { return }
-            hingeStatus = hinge.status
-            hingeOpen = hinge.status != .closed
-            foldRevision &+= 1
-        }
+                .ignoresSafeArea(.keyboard)
+            }
+            .modifier(DuoUnderVerticalBar(isOn: hingeOpen && !isFolded))
+            .onReceive(NotificationCenter.default.publisher(
+                for: Notification.Name("LRGUIDuoLaptopActiveDidChangeNotification"),
+                object: Self.guiController(from: controller)
+            )) { _ in
+                isDuoLaptopActive = Self.guiController(from: controller)?.duoLaptopActive ?? false
+            }
+            .onHingeChange { _, new in
+                guard let hinge = new.hinge, hinge.status != hingeStatus else { return }
+                hingeStatus = hinge.status
+                hingeOpen = hinge.status != .closed
+                foldRevision &+= 1
+            }
     }
 
     private static func laptopDivision(in proxy: GeometryProxy) -> CGRect? {

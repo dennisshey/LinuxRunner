@@ -2578,10 +2578,13 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
 }
 - (BOOL)shouldUseDuoLaptopLayout{
     if(!_desktopMode||!_duoFoldActive||!self.isViewLoaded||!_surface||_surface.relativeTouchpad)return NO;
-    CGRect bounds=self.view.bounds;
-    if(bounds.size.width<=0||bounds.size.height<=0||CGRectIsEmpty(_duoDivisionRect))return NO;
-    UIEdgeInsets safe=self.view.safeAreaInsets;
-    lr_rect division={_duoDivisionRect.origin.x,_duoDivisionRect.origin.y,_duoDivisionRect.size.width,_duoDivisionRect.size.height};
+    if(CGRectIsEmpty(_duoDivisionRect))return NO;
+    UIWindow *window=self.view.window;
+    CGRect bounds=window?window.bounds:self.view.bounds;
+    if(bounds.size.width<=0||bounds.size.height<=0)return NO;
+    UIEdgeInsets safe=window?window.safeAreaInsets:self.view.safeAreaInsets;
+    CGRect divisionRect=window?[self.view convertRect:_duoDivisionRect toView:window]:_duoDivisionRect;
+    lr_rect division={divisionRect.origin.x,divisionRect.origin.y,divisionRect.size.width,divisionRect.size.height};
     lr_duo_laptop_layout duo;
     return lr_duo_compute_laptop_layout(bounds.size.width,bounds.size.height,
         safe.top,safe.bottom,safe.left,safe.right,

@@ -247,6 +247,20 @@ static void test_duo_laptop_layout(void) {
     assert(lr_duo_is_laptop_fold(760.0, 840.0, true, repro2_inset_division));
     assert(!lr_duo_compute_laptop_layout(760.0, 840.0, 0.0, 0.0, 0.0, 0.0,
                                          2520, 1288, repro2_inset_division, false, &layout));
+
+    // Repro 3 (fold-while-typing): software keyboard open (~400pt) shrinks view to
+    // 840x500 before laptop mode activates. Unobscured window 840x900 with center
+    // hinge {0,440,840,20} succeeds, whereas keyboard-shrunk 840x500 fails
+    // (deck_top = 466, deck_bottom = 488 -> deck_h = 22 < 44).
+    lr_duo_laptop_layout fold_typing;
+    assert(lr_duo_compute_laptop_layout(840.0, 900.0, 24.0, 20.0, 0.0, 0.0,
+                                        2520, 1288, division, true, &fold_typing));
+    assert(fold_typing.desktop.y + fold_typing.desktop.h <= division.y - LR_DUO_HINGE_CLEARANCE + 1e-9);
+    assert(fold_typing.key_row.y >= division.y + division.h + LR_DUO_HINGE_CLEARANCE - 1e-9);
+    assert(fold_typing.key_row.h == LR_DUO_KEY_ROW_HEIGHT);
+    assert(fold_typing.trackpad.w == 0.0 && fold_typing.trackpad.h == 0.0);
+    assert(!lr_duo_compute_laptop_layout(840.0, 500.0, 24.0, 0.0, 0.0, 0.0,
+                                         2520, 1288, division, true, &layout));
 }
 
 int main(void) {
