@@ -10,28 +10,27 @@ int main(void) {
     uint16_t w,h;
     lr_desktop_geometry(1920,1080,&w,&h);assert(w==1600&&h==896);
     lr_desktop_geometry(3840,2160,&w,&h);assert(w==1600&&h==896);
-    lr_desktop_geometry(390,844,&w,&h);assert(w==1168&&h==536);
+    lr_desktop_geometry(390,844,&w,&h);assert(w==840&&h==384);
     const double viewports[][2]={{390,844},{844,390},{1024,1366},{1366,1024},{800,800},{320,1000},{1080,1920},{256,800},{1,1},{1e308,1}};
     for(unsigned i=0;i<sizeof(viewports)/sizeof(viewports[0]);i++){
         uint16_t rw,rh;
         lr_desktop_geometry(viewports[i][0],viewports[i][1],&w,&h);
         lr_desktop_geometry(viewports[i][1],viewports[i][0],&rw,&rh);
-        assert(w>h&&w==rw&&h==rh&&w<=1600&&h<=1200&&w%8==0&&h%8==0);
+        assert(w>=h&&w==rw&&h==rh&&w<=1600&&h<=1200&&w%8==0&&h%8==0);
     }
     lr_desktop_geometry(0,100,&w,&h);assert(w==960&&h==540);
     lr_desktop_geometry(NAN,100,&w,&h);assert(w==960&&h==540);
     lr_desktop_geometry(INFINITY,100,&w,&h);assert(w==960&&h==540);
-    // iPad viewport points, not Retina pixels or a 16:9 preset.
     lr_desktop_geometry(1566,975,&w,&h);assert(w==1560&&h==968);
-    lr_desktop_geometry(900,1150,&w,&h);assert(w==896&&h==1144);
-    assert(lr_desktop_resolution(-1,false,false)==3);
+    lr_desktop_geometry(900,1150,&w,&h);assert(w==1144&&h==896);
+    assert(lr_desktop_resolution(-1,false,false)==4);
     assert(lr_desktop_resolution(-1,true,false)==4);
-    assert(lr_desktop_resolution(3,true,false)==4);
+    assert(lr_desktop_resolution(3,true,false)==3);
     assert(lr_desktop_resolution(3,true,true)==3);
     for(int i=0;i<=4;i++) {
         assert(lr_desktop_resolution(i,false,false)==(unsigned)i);
         assert(lr_desktop_resolution(i,true,true)==(unsigned)i);
-        if(i!=3)assert(lr_desktop_resolution(i,true,false)==(unsigned)i);
+        assert(lr_desktop_resolution(i,true,false)==(unsigned)i);
     }
     double x=640,y=360;
     assert(lr_touchpad_move(&x,&y,100,40,1280,720)&&x==790&&y==420);

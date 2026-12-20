@@ -1,0 +1,204 @@
+#include <assert.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "app/LinuxRunner/DisplayPolicy.h"
+
+static void test_retina_fit_geometry(void) {
+    uint16_t w = 0, h = 0;
+
+    // Hardware-accelerated / Metal cap (2560x1600), native physical pixels.
+    lr_desktop_geometry_scaled(393.0, 852.0, 3.0, true, &w, &h);
+    assert(w == 2552 && h == 1176 && w % 8 == 0 && h % 8 == 0);
+
+    lr_desktop_geometry_scaled(1366.0, 1024.0, 2.0, true, &w, &h);
+    assert(w == 2128 && h == 1600 && w <= LR_FIT_HW_MAX_WIDTH && h <= LR_FIT_HW_MAX_HEIGHT);
+
+    lr_desktop_geometry_scaled(1920.0, 1080.0, 1.0, true, &w, &h);
+    assert(w == 1920 && h == 1080);
+
+    lr_desktop_geometry_scaled(3840.0, 2160.0, 1.0, true, &w, &h);
+    assert(w == 2560 && h == 1440);
+
+    // Explicit Duo top-half target viewport (840x430 pt @ 3x).
+    lr_desktop_geometry_scaled(840.0, 430.0, 3.0, true, &w, &h);
+    assert(w == 2520 && h == 1288);
+
+    // Software-rendered cap (1600x1200).
+    lr_desktop_geometry_scaled(393.0, 852.0, 3.0, false, &w, &h);
+    assert(w == 1600 && h == 736 && w <= LR_FIT_SW_MAX_WIDTH && h <= LR_FIT_SW_MAX_HEIGHT);
+
+    lr_desktop_geometry_scaled(1366.0, 1024.0, 2.0, false, &w, &h);
+    assert(w == 1600 && h == 1192);
+
+    lr_desktop_geometry_scaled(1024.0, 768.0, 2.0, false, &w, &h);
+    assert(w == 1600 && h == 1200);
+
+    lr_desktop_geometry_scaled(1920.0, 1080.0, 1.0, false, &w, &h);
+    assert(w == 1600 && h == 896);
+
+    lr_desktop_geometry_scaled(840.0, 430.0, 3.0, false, &w, &h);
+    assert(w == 1600 && h == 816);
+
+    // Native scales 1x, 2x, 3x on a small viewport and minimum 320x240 clamping.
+    lr_desktop_geometry_scaled(100.0, 50.0, 1.0, true, &w, &h);
+    assert(w == 320 && h == 240);
+
+    lr_desktop_geometry_scaled(400.0, 300.0, 1.0, true, &w, &h);
+    assert(w == 400 && h == 296);
+
+    lr_desktop_geometry_scaled(400.0, 300.0, 2.0, true, &w, &h);
+    assert(w == 800 && h == 600);
+
+    lr_desktop_geometry_scaled(400.0, 300.0, 3.0, true, &w, &h);
+    assert(w == 1200 && h == 896);
+
+    // Orientation symmetry and 8-pixel alignment across varied viewports.
+    const double viewports[][2] = {
+        {390, 844}, {844, 390}, {840, 430}, {1024, 1366}, {800, 800},
+        {256, 800}, {1, 1}, {1e308, 1}
+    };
+    const double scales[] = {1.0, 2.0, 3.0};
+    for (unsigned i = 0; i < sizeof(viewports) / sizeof(viewports[0]); i++) {
+        for (unsigned s = 0; s < 3; s++) {
+            for (int hw = 0; hw <= 1; hw++) {
+                uint16_t rw = 0, rh = 0;
+                lr_desktop_geometry_scaled(viewports[i][0], viewports[i][1], scales[s], hw != 0, &w, &h);
+                lr_desktop_geometry_scaled(viewports[i][1], viewports[i][0], scales[s], hw != 0, &rw, &rh);
+                uint16_t max_w = hw ? LR_FIT_HW_MAX_WIDTH : LR_FIT_SW_MAX_WIDTH;
+                uint16_t max_h = hw ? LR_FIT_HW_MAX_HEIGHT : LR_FIT_SW_MAX_HEIGHT;
+                assert(w == rw && h == rh);
+                assert(w >= LR_FIT_MIN_WIDTH && h >= LR_FIT_MIN_HEIGHT);
+                assert(w <= max_w && h <= max_h);
+                assert(w % 8 == 0 && h % 8 == 0);
+            }
+        }
+    }
+
+    // Invalid viewport inputs fall back to 960x540; invalid scales fall back to 1x.
+    lr_desktop_geometry_scaled(0.0, 100.0, 3.0, true, &w, &h);
+    assert(w == 960 && h == 540);
+    lr_desktop_geometry_scaled(-50.0, 400.0, 2.0, true, &w, &h);
+    assert(w == 960 && h == 540);
+    lr_desktop_geometry_scaled(NAN, 500.0, 2.0, true, &w, &h);
+    assert(w == 960 && h == 540);
+    lr_desktop_geometry_scaled(INFINITY, 500.0, 2.0, true, &w, &h);
+    assert(w == 960 && h == 540);
+    lr_desktop_geometry_scaled(800.0, 600.0, NAN, true, &w, &h);
+    assert(w == 800 && h == 600);
+    lr_desktop_geometry_scaled(800.0, 600.0, 0.0, true, &w, &h);
+    assert(w == 800 && h == 600);
+}
+
+static void test_resolution_and_hidpi_defaults(void) {
+    // Fit/Retina (index 4) is the default everywhere when unset (-1).
+    assert(lr_desktop_resolution(-1, false, false) == 4);
+    assert(lr_desktop_resolution(-1, true, false) == 4);
+    assert(lr_desktop_resolution(-1, false, true) == 4);
+
+    // Every explicitly saved user choice (0..4) is preserved.
+    for (int saved = 0; saved <= 4; saved++) {
+        assert(lr_desktop_resolution(saved, false, false) == (unsigned)saved);
+        assert(lr_desktop_resolution(saved, true, false) == (unsigned)saved);
+        assert(lr_desktop_resolution(saved, true, true) == (unsigned)saved);
+    }
+    assert(lr_desktop_resolution(9, false, true) == 4);
+
+    // Guest HiDPI scaling: Auto derives from nativeScale and geometry; 1x/2x override.
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, 2520, 1288) == 2);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 2.0, 1600, 896) == 2);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 1.0, 1920, 1080) == 1);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, 960, 540) == 1);
+    assert(lr_hidpi_scale(LR_HIDPI_1X, 3.0, 2520, 1288) == 1);
+    assert(lr_hidpi_scale(LR_HIDPI_2X, 1.0, 960, 540) == 2);
+}
+
+static void test_duo_fold_detection(void) {
+    // Valid seated horizontal laptop fold across the middle.
+    lr_rect horizontal = {0.0, 440.0, 840.0, 20.0};
+    assert(lr_duo_is_laptop_fold(840.0, 900.0, true, horizontal));
+
+    // Inactive fold rejected.
+    assert(!lr_duo_is_laptop_fold(840.0, 900.0, false, horizontal));
+
+    // Vertical book-pose fold rejected (w <= h).
+    lr_rect vertical = {410.0, 0.0, 20.0, 900.0};
+    assert(!lr_duo_is_laptop_fold(840.0, 900.0, true, vertical));
+
+    // Square division rejected (w == h).
+    lr_rect square = {0.0, 440.0, 20.0, 20.0};
+    assert(!lr_duo_is_laptop_fold(840.0, 900.0, true, square));
+
+    // Top/edge fold rejected (y <= container_h / 4).
+    lr_rect top_edge = {0.0, 0.0, 840.0, 20.0};
+    assert(!lr_duo_is_laptop_fold(840.0, 900.0, true, top_edge));
+    lr_rect upper_quarter = {0.0, 225.0, 840.0, 20.0};
+    assert(!lr_duo_is_laptop_fold(840.0, 900.0, true, upper_quarter));
+
+    // Bottom-edge division rejected (y + h >= container_h).
+    lr_rect bottom_edge = {0.0, 880.0, 840.0, 20.0};
+    assert(!lr_duo_is_laptop_fold(840.0, 900.0, true, bottom_edge));
+
+    // Invalid dimensions rejected.
+    assert(!lr_duo_is_laptop_fold(0.0, 900.0, true, horizontal));
+    assert(!lr_duo_is_laptop_fold(NAN, 900.0, true, horizontal));
+    assert(!lr_duo_is_laptop_fold(840.0, 900.0, true, (lr_rect){0.0, 440.0, 0.0, 20.0}));
+    assert(!lr_duo_is_laptop_fold(840.0, 900.0, true, (lr_rect){0.0, NAN, 840.0, 20.0}));
+}
+
+static void test_duo_laptop_layout(void) {
+    lr_rect division = {0.0, 440.0, 840.0, 20.0};
+    lr_duo_laptop_layout layout;
+
+    // Standard seated laptop layout with safe area insets (camera / side bar / home indicator).
+    assert(lr_duo_compute_laptop_layout(840.0, 900.0, 24.0, 20.0, 44.0, 12.0,
+                                        2520, 1288, division, false, &layout));
+
+    // Top region and desktop stay cleanly above the hinge and inside horizontal safe areas.
+    assert(layout.top_region.x == 44.0);
+    assert(layout.top_region.y == 24.0);
+    assert(fabs(layout.top_region.w - (840.0 - 44.0 - 12.0)) < 1e-9);
+    assert(layout.top_region.y + layout.top_region.h <= division.y - LR_DUO_HINGE_CLEARANCE + 1e-9);
+    assert(layout.desktop.w > 0.0 && layout.desktop.h > 0.0);
+    assert(layout.desktop.x >= layout.top_region.x - 1e-9);
+    assert(layout.desktop.y >= layout.top_region.y - 1e-9);
+    assert(layout.desktop.x + layout.desktop.w <= layout.top_region.x + layout.top_region.w + 1e-9);
+    assert(layout.desktop.y + layout.desktop.h <= division.y - LR_DUO_HINGE_CLEARANCE + 1e-9);
+
+    // Bottom deck, key row, and trackpad stay strictly below hinge maxY with positive sizes.
+    double hinge_max_y = division.y + division.h;
+    assert(layout.deck.y >= hinge_max_y + LR_DUO_HINGE_CLEARANCE - 1e-9);
+    assert(layout.key_row.y == layout.deck.y);
+    assert(layout.key_row.w > 0.0 && layout.key_row.h == LR_DUO_KEY_ROW_HEIGHT);
+    assert(layout.trackpad.y >= layout.key_row.y + layout.key_row.h + LR_DUO_DECK_GAP - 1e-9);
+    assert(layout.trackpad.w > 0.0 && layout.trackpad.h >= LR_DUO_TRACKPAD_MIN_HEIGHT);
+    assert(layout.trackpad.y + layout.trackpad.h <= 900.0 - 20.0 + 1e-9);
+    assert(layout.trackpad.x >= 44.0 + LR_PORTRAIT_PAD_SIDE_MARGIN - 1e-9);
+
+    // Software keyboard visible: desktop stays above hinge, key row stays below hinge, trackpad hides.
+    lr_duo_laptop_layout kb_layout;
+    assert(lr_duo_compute_laptop_layout(840.0, 900.0, 24.0, 20.0, 44.0, 12.0,
+                                        2520, 1288, division, true, &kb_layout));
+    assert(fabs(kb_layout.desktop.x - layout.desktop.x) < 1e-9);
+    assert(fabs(kb_layout.desktop.y - layout.desktop.y) < 1e-9);
+    assert(fabs(kb_layout.desktop.w - layout.desktop.w) < 1e-9);
+    assert(fabs(kb_layout.desktop.h - layout.desktop.h) < 1e-9);
+    assert(kb_layout.key_row.y >= hinge_max_y + LR_DUO_HINGE_CLEARANCE - 1e-9);
+    assert(kb_layout.key_row.h == LR_DUO_KEY_ROW_HEIGHT);
+    assert(kb_layout.trackpad.w == 0.0 && kb_layout.trackpad.h == 0.0);
+
+    // Reject vertical book fold and NaN safe areas.
+    lr_rect vertical = {410.0, 0.0, 20.0, 900.0};
+    assert(!lr_duo_compute_laptop_layout(840.0, 900.0, 0, 0, 0, 0, 1600, 900, vertical, false, &layout));
+    assert(!lr_duo_compute_laptop_layout(840.0, 900.0, NAN, 0, 0, 0, 1600, 900, division, false, &layout));
+}
+
+int main(void) {
+    test_retina_fit_geometry();
+    test_resolution_and_hidpi_defaults();
+    test_duo_fold_detection();
+    test_duo_laptop_layout();
+    puts("DISPLAY_POLICY_DUO_PASS retina-fit, default-res, hidpi, duo-fold, duo-layout");
+    return 0;
+}

@@ -1,5 +1,6 @@
 #import "RuntimeBridge.h"
 #import "GUIViewController.h"
+#import "DisplayPolicy.h"
 
 #import "../SceneDelegate.h"
 #import "../UserPreferences.h"

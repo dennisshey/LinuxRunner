@@ -477,7 +477,7 @@ struct ManagerView: View {
             Button("Cancel", role: .cancel) { }
             Button("Stop", role: .destructive) { LRRuntimeBridge.stopDesktopSession(); desktopSummary = LRRuntimeBridge.desktopSessionSummary() }
         } message: { Text("Save documents first. This closes applications owned by the desktop; persistent files and the terminal environment remain.") }
-        .fullScreenCover(item: $graphical, onDismiss: { desktopSummary = LRRuntimeBridge.desktopSessionSummary() }) { request in NativeController(controller: presentedController(request)) }
+        .fullScreenCover(item: $graphical, onDismiss: { desktopSummary = LRRuntimeBridge.desktopSessionSummary() }) { request in DuoFoldObservedController(controller: presentedController(request)) }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("LinuxRunnerRuntimeHalted"))) { _ in
             let halt = LRRuntimeBridge.lastHalt() ?? [:]
             let status = (halt["status"] as? Int) ?? 0
@@ -2437,15 +2437,17 @@ private struct DesktopLogsScreen: View {
 }
 
 private struct DesktopPreferencesView: View {
-    @State private var resolution = 3
+    @State private var resolution = 4
+    @State private var hidpiMode = 0
     @AppStorage("LinuxRunnerDesktop.autoFullscreen") private var autoFullscreen = true
     @State private var metalPresentation = false
     private var key: String { "LinuxRunnerDesktop.resolution." + LRRuntimeBridge.activeRootName() }
     var body: some View { Form {
         Section("Next Desktop Start") {
-            Picker("Resolution", selection: $resolution) { Text("640 × 480").tag(0); Text("800 × 600").tag(1); Text("1024 × 768").tag(2); Text("960 × 540 · Wide").tag(3); Text("Fit Screen").tag(4) }
+            Picker("Resolution", selection: $resolution) { Text("640 × 480").tag(0); Text("800 × 600").tag(1); Text("1024 × 768").tag(2); Text("960 × 540 · Wide").tag(3); Text("Fit Screen (Retina)").tag(4) }
+            Picker("Display Scaling (HiDPI)", selection: $hidpiMode) { Text("Auto").tag(0); Text("1×").tag(1); Text("2×").tag(2) }
             Toggle("Immersive Landscape", isOn: $autoFullscreen)
-            Text("Applies after saving documents and stopping the current desktop. The existing session is not resized or interrupted.").font(.caption)
+            Text("Applies after saving documents and stopping the current desktop. Auto HiDPI uses 2× scaling on Retina displays for crisp GTK, Qt and X11 text.").font(.caption)
         }
         Section("Interaction") {
             Text("Landscape uses the available display while preserving aspect ratio. Pinch to zoom; two fingers pan while zoomed, or scroll while fitted. Long press provides right click.")
@@ -2456,7 +2458,7 @@ private struct DesktopPreferencesView: View {
             Text("Applies when reopening the viewer. Presents received display updates through Metal, with Core Graphics fallback. Enabled by default for SteamOS on iPad when the Linux Metal GPU is active. The Linux GPU and execution engine are selected separately in Settings › Graphics.").font(.caption)
         }
         Section("Execution") { Text("ARM64 interpreter; JIT is not required. The renderer for Linux applications is chosen in Settings › Graphics.").font(.caption) }
-    }.navigationTitle("Display & Gestures").onAppear { resolution = LRRuntimeBridge.desktopResolutionIndex(); metalPresentation = LRRuntimeBridge.desktopMetalPresentationEnabled() }.onChange(of: resolution) { UserDefaults.standard.set($0, forKey: key) }.onChange(of: metalPresentation) { UserDefaults.standard.set($0, forKey: "LinuxRunnerDesktop.metalPresentation") } }
+    }.navigationTitle("Display & Gestures").onAppear { resolution = LRRuntimeBridge.desktopResolutionIndex(); hidpiMode = LRRuntimeBridge.desktopHiDPIMode(); metalPresentation = LRRuntimeBridge.desktopMetalPresentationEnabled() }.onChange(of: resolution) { UserDefaults.standard.set($0, forKey: key) }.onChange(of: hidpiMode) { LRRuntimeBridge.setDesktopHiDPIMode($0) }.onChange(of: metalPresentation) { UserDefaults.standard.set($0, forKey: "LinuxRunnerDesktop.metalPresentation") } }
 }
 /// Graphics renderer for Linux applications, plus live evidence of what actually ran on the GPU.
 // Folders the user picks in Files (iPhone, iCloud Drive, other providers or an

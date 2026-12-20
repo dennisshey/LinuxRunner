@@ -918,38 +918,32 @@ extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
     if(self.requiresPreparedJITRegion&&!self.debuggerAttached)return;
     NSString *why=nil;[self activateJIT:&why];
 }
-// 1.1.0: the desktop is landscape 960x540 by default, also in portrait (the
-// owner's choice after testing Fit on an iPhone). A Fit size saved before this
-// build is reset once; picking Fit again later is kept.
-+ (void)migrateDesktopSizeToLandscape {
-    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
-    if([d boolForKey:@"LinuxRunnerDesktop.landscapeDefault.v1"])return;
-    for(NSString *key in d.dictionaryRepresentation.allKeys)
-        if([key hasPrefix:@"LinuxRunnerDesktop.resolution."]&&[d integerForKey:key]==4)[d setInteger:3 forKey:key];
-    [d setBool:YES forKey:@"LinuxRunnerDesktop.landscapeDefault.v1"];
-}
 + (NSInteger)desktopResolutionIndex {
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
-    NSString *root=self.activeRootName;
-    NSString *key=[@"LinuxRunnerDesktop.resolution." stringByAppendingString:root];
-    NSString *migration=[@"LinuxRunnerDesktop.steamosIPadFit.v1." stringByAppendingString:root];
+    NSString *key=[@"LinuxRunnerDesktop.resolution." stringByAppendingString:self.activeRootName];
     id saved=[d objectForKey:key];
-    // Owner decision: 960x540 landscape stays the default everywhere; Fit is
-    // opt-in (also for SteamOS on iPad, which PR #20 had defaulted to Fit).
-    BOOL steamosIPad=NO;
-    NSInteger choice=lr_desktop_resolution(saved?(int)MAX(0,MIN(4,[saved integerValue])):-1,steamosIPad,[d boolForKey:migration]);
-    if(steamosIPad&&![d boolForKey:migration]) {
-        [d setInteger:choice forKey:key];
-        [d setBool:YES forKey:migration];
-    }
-    return choice;
+    return lr_desktop_resolution(saved?(int)MAX(0,MIN(4,[saved integerValue])):-1,false,true);
+}
++ (NSInteger)desktopHiDPIMode {
+    id saved=[NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerDesktop.hidpiScale"];
+    if(!saved)return LR_HIDPI_AUTO;
+    NSInteger mode=[saved integerValue];
+    return (mode==LR_HIDPI_1X||mode==LR_HIDPI_2X)?mode:LR_HIDPI_AUTO;
+}
++ (void)setDesktopHiDPIMode:(NSInteger)mode {
+    NSInteger clamped=(mode==LR_HIDPI_1X||mode==LR_HIDPI_2X)?mode:LR_HIDPI_AUTO;
+    [NSUserDefaults.standardUserDefaults setInteger:clamped forKey:@"LinuxRunnerDesktop.hidpiScale"];
+}
++ (NSInteger)resolvedDesktopHiDPIScaleForNativeScale:(CGFloat)nativeScale width:(NSUInteger)width height:(NSUInteger)height {
+    uint16_t w=(uint16_t)MIN(width,(NSUInteger)UINT16_MAX);
+    uint16_t h=(uint16_t)MIN(height,(NSUInteger)UINT16_MAX);
+    return (NSInteger)lr_hidpi_scale((int)self.desktopHiDPIMode,nativeScale,w,h);
 }
 + (BOOL)desktopMetalPresentationEnabled {
     id choice=[NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerDesktop.metalPresentation"];
     return choice?[choice boolValue]:(self.activeEnvironmentIsSteamOS&&self.virglActive&&UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad);
 }
 + (void)prepareExecutionBackendAtLaunch {
-    [self migrateDesktopSizeToLandscape];
     static dispatch_once_t observe;
     dispatch_once(&observe,^{[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){[LRRuntimeBridge retryJITWhenAuthorized];}];});
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;

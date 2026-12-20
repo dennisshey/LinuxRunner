@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>LinuxRunner JIT</string>
+	<string>LinuxRunner Duo JIT</string>
 	<key>CFBundleExecutable</key>
 	<string>LinuxRunnerJITHelper</string>
 	<key>CFBundleIdentifier</key>

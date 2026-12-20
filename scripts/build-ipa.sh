@@ -42,7 +42,7 @@ args=("LINUXRUNNER_CMAKE=$cmake_path" -project iSH.xcodeproj -scheme LinuxRunner
       -derivedDataPath "$PWD/build/release-derived"
       "LINUXRUNNER_SOURCE_COMMIT=$(git rev-parse HEAD)"
       IPHONEOS_DEPLOYMENT_TARGET=15.0 "LINUXRUNNER_DIAGNOSTIC=$diagnostic"
-      "ROOT_BUNDLE_IDENTIFIER=${BUNDLE_ID:-dev.linuxrunner.app}")
+      "ROOT_BUNDLE_IDENTIFIER=${BUNDLE_ID:-co.linuxrunnerduo.app}")
 if [[ $diagnostic == YES ]]; then args+=(CODE_SIGN_ENTITLEMENTS=app/LinuxRunner/PrivateContainer.entitlements); fi
 # Optional variants (app/AppARM64.xcconfig): JIT-capable runtime, GPU device
 # (needs scripts/build-gpu-deps.sh iphoneos first). Both stay off until enabled in Settings.
@@ -86,13 +86,13 @@ if [[ $mode == unsigned ]]; then
     # entitlements to work from; re-signing tools replace it. 1.0.0 shipped with
     # no signature at all.
     # JIT-capable builds carry the built-in JIT helper (StikJIT) as an app extension.
-    if [[ ${LINUXRUNNER_JIT:-NO} == YES ]]; then scripts/build-jit-helper.sh "$app" "${BUNDLE_ID:-dev.linuxrunner.app}"; fi
+    if [[ ${LINUXRUNNER_JIT:-NO} == YES ]]; then scripts/build-jit-helper.sh "$app" "${BUNDLE_ID:-co.linuxrunnerduo.app}"; fi
     if [[ -n ${LINUXRUNNER_VENUS_DEPS:-} ]]; then
         mkdir -p "$app/Frameworks"
         ditto "$LINUXRUNNER_VENUS_DEPS/KosmicKrisp.framework" "$app/Frameworks/KosmicKrisp.framework"
         codesign --force --sign - --timestamp=none "$app/Frameworks/KosmicKrisp.framework"
     fi
-    python3 - "$staging/entitlements.plist" "${BUNDLE_ID:-dev.linuxrunner.app}" "$diagnostic" <<'PYADHOC'
+    python3 - "$staging/entitlements.plist" "${BUNDLE_ID:-co.linuxrunnerduo.app}" "$diagnostic" <<'PYADHOC'
 import plistlib, sys
 with open(sys.argv[1], 'wb') as out:
     plistlib.dump({} if sys.argv[3] == 'YES' else {'com.apple.security.application-groups': ['group.' + sys.argv[2]]}, out)
@@ -110,7 +110,7 @@ PYADHOC
     python3 scripts/validate-ipa.py "$ipa" --report "$release/$artifact.validation.json" ||
         { echo 'IPA validation failed; do not publish this artifact.' >&2; exit 1; }
     printf 'UNSIGNED IPA (ad-hoc signed, no Apple signature). Requires signing and provisioning before physical-device installation.\nBundle ID: %s\nApp group: group.%s\nEmbedded extensions: %s\nPrivate Application Support fallback: supported\n' \
-        "${BUNDLE_ID:-dev.linuxrunner.app}" "${BUNDLE_ID:-dev.linuxrunner.app}" "$([[ -d $app/PlugIns/LinuxRunnerJITHelper.appex ]] && echo "LinuxRunnerJITHelper.appex (${BUNDLE_ID:-dev.linuxrunner.app}.JITHelper, built-in JIT; keep app extensions when signing)" || echo none)" > "$release/SIGNING-STATUS.txt"
+        "${BUNDLE_ID:-co.linuxrunnerduo.app}" "${BUNDLE_ID:-co.linuxrunnerduo.app}" "$([[ -d $app/PlugIns/LinuxRunnerJITHelper.appex ]] && echo "LinuxRunnerJITHelper.appex (${BUNDLE_ID:-co.linuxrunnerduo.app}.JITHelper, built-in JIT; keep app extensions when signing)" || echo none)" > "$release/SIGNING-STATUS.txt"
 else
     options="${EXPORT_OPTIONS_PLIST:-$release/ExportOptions.plist}"
     if [[ -z ${EXPORT_OPTIONS_PLIST:-} ]]; then
@@ -130,7 +130,7 @@ PY
     cp "$exported" "$ipa"
     printf 'Signed by Xcode export method %s. Verify on the intended physical device.\n' "${EXPORT_METHOD:-custom ExportOptions.plist}" > "$release/SIGNING-STATUS.txt"
 fi
-python3 - "$release/$artifact.entitlements.plist" "${BUNDLE_ID:-dev.linuxrunner.app}" "$diagnostic" <<'PYENT'
+python3 - "$release/$artifact.entitlements.plist" "${BUNDLE_ID:-co.linuxrunnerduo.app}" "$diagnostic" <<'PYENT'
 import plistlib, sys
 with open(sys.argv[1], 'wb') as out:
     plistlib.dump({} if sys.argv[3] == 'YES' else {'com.apple.security.application-groups': ['group.' + sys.argv[2]]}, out)

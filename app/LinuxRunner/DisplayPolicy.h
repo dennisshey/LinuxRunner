@@ -62,24 +62,165 @@ static inline void lr_display_update_rate(double now, uint64_t frames,
         *rate=(double)(frames-*previous)/(now-*at); *previous=frames; *at=now;
     }
 }
-// SteamOS on iPad replaces the old 16:9 default once. Later explicit choices
-// (including Wide) survive; the existing iPhone and other distro defaults stay.
+// Fit/Retina (index 4) is the default everywhere; explicitly saved choices
+// (0..4) are preserved.
 static inline unsigned lr_desktop_resolution(int saved, bool steamos_ipad, bool migrated) {
-    if (saved < 0) return steamos_ipad ? 4 : 3;
-    if (steamos_ipad && !migrated && saved == 3) return 4;
+    (void)steamos_ipad; (void)migrated;
+    if (saved < 0) return 4;
     return saved > 4 ? 4 : (unsigned)saved;
 }
-// The guest desktop is landscape, independently of the native window's
-// orientation (including portrait monitors and narrow iPad windows). Rotation
-// only changes the viewer's aspect-fit viewport, never the running guest mode.
-// Bound rendering cost; these are logical guest pixels, not native monitor pixels.
+#define LR_FIT_HW_MAX_WIDTH 2560
+#define LR_FIT_HW_MAX_HEIGHT 1600
+#define LR_FIT_SW_MAX_WIDTH 1600
+#define LR_FIT_SW_MAX_HEIGHT 1200
+#define LR_FIT_MIN_WIDTH 320
+#define LR_FIT_MIN_HEIGHT 240
+// Compute Fit geometry in native physical pixels (points * native_scale),
+// landscape-oriented, clamped to 2560x1600 when hardware-accelerated/Metal or
+// 1600x1200 when software-rendered, aligned to multiples of 8 (min 320x240).
+static inline void lr_desktop_geometry_scaled(double w, double h, double native_scale,
+                                              bool hardware_accelerated,
+                                              uint16_t *width, uint16_t *height) {
+    if (!width || !height) return;
+    if (!isfinite(w) || !isfinite(h) || w < 1.0 || h < 1.0) {
+        *width = 960; *height = 540; return;
+    }
+    double scale = (isfinite(native_scale) && native_scale >= 1.0 && native_scale <= 4.0)
+                       ? native_scale : 1.0;
+    double max_w = hardware_accelerated ? (double)LR_FIT_HW_MAX_WIDTH : (double)LR_FIT_SW_MAX_WIDTH;
+    double max_h = hardware_accelerated ? (double)LR_FIT_HW_MAX_HEIGHT : (double)LR_FIT_SW_MAX_HEIGHT;
+    double long_side = fmax(w, h);
+    double short_side = fmin(w, h);
+    double pw = long_side * scale;
+    double ph = short_side * scale;
+    double fit_w, fit_h;
+    if (!isfinite(pw) || !isfinite(ph)) {
+        double aspect = long_side / short_side;
+        if (!isfinite(aspect) || aspect > max_w / (double)LR_FIT_MIN_HEIGHT) {
+            fit_w = max_w;
+            fit_h = (double)LR_FIT_MIN_HEIGHT;
+        } else {
+            fit_h = fmin(max_h, max_w / aspect);
+            fit_w = fit_h * aspect;
+        }
+    } else {
+        double down = fmin(1.0, fmin(max_w / pw, max_h / ph));
+        fit_w = pw * down;
+        fit_h = ph * down;
+    }
+    unsigned uw = ((unsigned)fit_w / 8u) * 8u;
+    unsigned uh = ((unsigned)fit_h / 8u) * 8u;
+    if (uw < LR_FIT_MIN_WIDTH) uw = LR_FIT_MIN_WIDTH;
+    if (uh < LR_FIT_MIN_HEIGHT) uh = LR_FIT_MIN_HEIGHT;
+    if (uw > (unsigned)max_w) uw = ((unsigned)max_w / 8u) * 8u;
+    if (uh > (unsigned)max_h) uh = ((unsigned)max_h / 8u) * 8u;
+    *width = (uint16_t)uw;
+    *height = (uint16_t)uh;
+}
 static inline void lr_desktop_geometry(double w, double h, uint16_t *width, uint16_t *height) {
-    if (!isfinite(w) || !isfinite(h) || w < 1 || h < 1) { *width=960; *height=540; return; }
-    double short_side=fmin(w,h);
-    double aspect=fmax(4.0/3.0,fmax(w,h)/short_side);
-    // Calculate the capped short side first to avoid overflowing on large inputs.
-    double logical_height=fmin(fmax(540,short_side),fmin(1200,1600/aspect));
-    *width=fmax(320,(unsigned)(logical_height*aspect)/8*8);
-    *height=fmax(240,(unsigned)logical_height/8*8);
+    lr_desktop_geometry_scaled(w, h, 1.0, false, width, height);
+}
+enum {
+    LR_HIDPI_AUTO = 0,
+    LR_HIDPI_1X = 1,
+    LR_HIDPI_2X = 2
+};
+static inline unsigned lr_hidpi_scale(int mode, double native_scale,
+                                      uint16_t width, uint16_t height) {
+    if (mode == LR_HIDPI_1X) return 1;
+    if (mode == LR_HIDPI_2X) return 2;
+    if (!isfinite(native_scale) || native_scale < 1.75) return 1;
+    if (width > 0 && height > 0 && (width < 1280 || height < 720)) return 1;
+    return 2;
+}
+// iPhone Duo half-folded laptop pose: horizontal fold across the view below
+// the top quarter. Top region hosts the desktop above the hinge; bottom deck
+// hosts a key/modifier row and a trackpad surface below hinge maxY.
+typedef struct {
+    lr_rect top_region;
+    lr_rect desktop;
+    lr_rect deck;
+    lr_rect key_row;
+    lr_rect trackpad;
+} lr_duo_laptop_layout;
+#define LR_DUO_KEY_ROW_HEIGHT 44.0
+#define LR_DUO_DECK_GAP 8.0
+#define LR_DUO_HINGE_CLEARANCE 6.0
+#define LR_DUO_TRACKPAD_MIN_HEIGHT 80.0
+static inline bool lr_duo_is_laptop_fold(double container_w, double container_h,
+                                         bool division_active, lr_rect division) {
+    if (!division_active || !isfinite(container_w) || !isfinite(container_h) ||
+        container_w <= 0.0 || container_h <= 0.0 ||
+        !isfinite(division.x) || !isfinite(division.y) ||
+        !isfinite(division.w) || !isfinite(division.h) ||
+        division.w <= 0.0 || division.h <= 0.0)
+        return false;
+    if (division.w <= division.h) return false;
+    if (division.y <= container_h / 4.0) return false;
+    if (division.y + division.h >= container_h) return false;
+    return true;
+}
+static inline bool lr_duo_compute_laptop_layout(double bw, double bh,
+                                                double safe_top, double safe_bottom,
+                                                double safe_left, double safe_right,
+                                                uint16_t pw, uint16_t ph,
+                                                lr_rect division,
+                                                bool keyboard_visible,
+                                                lr_duo_laptop_layout *out) {
+    if (!out || !lr_duo_is_laptop_fold(bw, bh, true, division)) return false;
+    if (!isfinite(safe_top) || !isfinite(safe_bottom) ||
+        !isfinite(safe_left) || !isfinite(safe_right))
+        return false;
+    double left = fmax(0.0, safe_left);
+    double right = fmax(0.0, safe_right);
+    double usable_w = bw - left - right;
+    if (usable_w <= 2.0 * LR_PORTRAIT_PAD_SIDE_MARGIN) return false;
+
+    double top_y = fmax(0.0, safe_top);
+    double top_bottom = fmin(division.y - LR_DUO_HINGE_CLEARANCE, bh);
+    double top_h = top_bottom - top_y;
+    if (top_h < 60.0) return false;
+
+    lr_rect top_region = { left, top_y, usable_w, top_h };
+    double aspect_w = (pw > 0 && ph > 0) ? (double)pw : 16.0;
+    double aspect_h = (pw > 0 && ph > 0) ? (double)ph : 9.0;
+    double fit = fmin(usable_w / aspect_w, top_h / aspect_h);
+    double dw = aspect_w * fit, dh = aspect_h * fit;
+    lr_rect desktop = {
+        left + (usable_w - dw) / 2.0,
+        top_y + (top_h - dh) / 2.0,
+        dw, dh
+    };
+
+    double deck_top = division.y + division.h + LR_DUO_HINGE_CLEARANCE;
+    double deck_bottom = bh - fmax(safe_bottom, LR_PORTRAIT_PAD_MARGIN);
+    double deck_h = deck_bottom - deck_top;
+    if (deck_h < LR_DUO_KEY_ROW_HEIGHT) return false;
+
+    double deck_x = left + LR_PORTRAIT_PAD_MARGIN;
+    double deck_w = usable_w - 2.0 * LR_PORTRAIT_PAD_MARGIN;
+    if (deck_w <= 0.0) return false;
+
+    lr_rect deck = { deck_x, deck_top, deck_w, deck_h };
+    lr_rect key_row = { deck_x, deck_top, deck_w, LR_DUO_KEY_ROW_HEIGHT };
+
+    double pad_top = deck_top + LR_DUO_KEY_ROW_HEIGHT + LR_DUO_DECK_GAP;
+    double pad_h = deck_bottom - pad_top;
+    lr_rect trackpad = { 0.0, 0.0, 0.0, 0.0 };
+    if (!keyboard_visible && pad_h >= LR_DUO_TRACKPAD_MIN_HEIGHT) {
+        trackpad = (lr_rect){
+            left + LR_PORTRAIT_PAD_SIDE_MARGIN,
+            pad_top,
+            usable_w - 2.0 * LR_PORTRAIT_PAD_SIDE_MARGIN,
+            pad_h
+        };
+    }
+
+    out->top_region = top_region;
+    out->desktop = desktop;
+    out->deck = deck;
+    out->key_row = key_row;
+    out->trackpad = trackpad;
+    return true;
 }
 #endif
