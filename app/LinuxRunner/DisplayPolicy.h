@@ -443,4 +443,36 @@ static inline bool lr_portrait_deck_layout(double bw, double bh,
     out->trackpad = trackpad;
     return true;
 }
+// Compute the active desktop target viewport (points) directly from the live
+// unobscured container/window bounds and safe area insets so fold/unfold and
+// rotation transitions never depend on stale subview layout caches.
+static inline bool lr_desktop_target_viewport(double bw, double bh,
+                                              double safe_top, double safe_bottom,
+                                              double safe_left, double safe_right,
+                                              bool duo_fold_active, lr_rect duo_division,
+                                              bool portrait_deck_enabled, bool relative_mode,
+                                              double *out_w, double *out_h) {
+    if (!out_w || !out_h || !isfinite(bw) || !isfinite(bh) || bw < 1.0 || bh < 1.0)
+        return false;
+    if (!relative_mode) {
+        lr_duo_laptop_layout layout;
+        if (duo_fold_active &&
+            lr_duo_compute_laptop_layout(bw, bh, safe_top, safe_bottom, safe_left, safe_right,
+                                         0, 0, duo_division, false, &layout)) {
+            *out_w = layout.top_region.w;
+            *out_h = layout.top_region.h;
+            return true;
+        }
+        if (portrait_deck_enabled && bh > bw &&
+            lr_portrait_deck_layout(bw, bh, safe_top, safe_bottom, safe_left, safe_right,
+                                    0, 0, true, true, false, 0.0, false, &layout)) {
+            *out_w = layout.top_region.w;
+            *out_h = layout.top_region.h;
+            return true;
+        }
+    }
+    *out_w = bw;
+    *out_h = bh;
+    return true;
+}
 #endif

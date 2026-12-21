@@ -132,7 +132,7 @@ if [ "$(id -u)" = 0 ] && [ "$guest_user" != root ]; then
             echo 'GUI_SESSION: native Xorg GPU unavailable; retaining Xvfb'
         fi
     fi
-    if [ ! -f "$session/native-xorg" ] && [ ! -f "$session/steamos-gpu" ] && lr_software_xorg_eligible "$mode" "$kms_desktop"; then
+    if [ ! -f "$session/steamos-gpu" ] && lr_software_xorg_eligible "$mode" "$kms_desktop"; then
         mkdir -p /dev/dri
         [ -c /dev/dri/card0 ] || mknod -m 660 /dev/dri/card0 c 226 0
         if (exec 3<>/dev/dri/card0) 2>/dev/null; then
@@ -177,7 +177,7 @@ if [ "$(id -u)" = 0 ] && [ "$guest_user" = root ] && lr_native_xorg_requested "$
         echo 'GUI_SESSION: native Xorg GPU unavailable; retaining Xvfb'
     fi
 fi
-if [ "$(id -u)" = 0 ] && [ "$guest_user" = root ] && [ ! -f "$session/native-xorg" ] && [ ! -f "$session/steamos-gpu" ] &&
+if [ "$(id -u)" = 0 ] && [ "$guest_user" = root ] && [ ! -f "$session/steamos-gpu" ] &&
     lr_software_xorg_eligible "$mode" "$(cat "$session/desktop-environment" 2>/dev/null || printf linuxrunner)"; then
     mkdir -p /dev/dri
     [ -c /dev/dri/card0 ] || mknod -m 660 /dev/dri/card0 c 226 0
@@ -510,18 +510,35 @@ if [ "$native_xorg" = 1 ]; then
     if [ "$xorg_qualified" = 1 ]; then :
     else
         rm -f "$xorg_qualified_marker"
-        echo 'GUI_GRAPHICS: native Xorg failed qualification; retaining logs and falling back once to Xvfb'
         kill "$xpid" 2>/dev/null || true; wait "$xpid" 2>/dev/null || true
         native_xorg=0; xorg_gpu=0
         unset LR_GUI_NATIVE_VIRGL
         export LIBGL_ALWAYS_SOFTWARE=1
-        start_x_display
-        x_ready=0
-        if wait_x_display; then x_ready=1; fi
+        if [ "$(cat "$session/software-xorg" 2>/dev/null || true)" = enabled ] &&
+            lr_software_xorg_eligible "$mode" "$desktop_environment" && (exec 3<>/dev/dri/card0) 2>/dev/null; then
+            echo 'GUI_GRAPHICS: native Xorg failed qualification; retaining logs and falling back to software KMS Xorg (/dev/dri/card0)'
+            xorg_binary=$(lr_xorg_binary)
+            xorg_kms=1
+            start_x_display
+            x_ready=0
+            if wait_x_display; then x_ready=1; fi
+            if [ "$x_ready" = 0 ]; then
+                echo 'GUI_SESSION: software KMS Xorg fallback failed; falling back once to Xvfb'
+                kill "$xpid" 2>/dev/null || true; wait "$xpid" 2>/dev/null || true
+                xorg_kms=0
+                start_x_display
+                if wait_x_display; then x_ready=1; fi
+            fi
+        else
+            echo 'GUI_GRAPHICS: native Xorg failed qualification; retaining logs and falling back once to Xvfb'
+            start_x_display
+            x_ready=0
+            if wait_x_display; then x_ready=1; fi
+        fi
     fi
 fi
 [ "$x_ready" = 1 ] || { echo 'GUI_SESSION: X server failed or timed out'; cat "$session/xvfb.log"; exit 4; }
-echo "GUI_SESSION: root=${LINUXRUNNER_ENVIRONMENT:-current} distribution=$distro DISPLAY=$DISPLAY geometry=${width}x${height} hidpi_scale=$hidpi_scale xft_dpi=$xft_dpi backend=$(cat "$session/display-backend") interpreter-baseline"
+echo "GUI_SESSION: root=${LINUXRUNNER_ENVIRONMENT:-current} distribution=$distro DISPLAY=$DISPLAY geometry=${width}x${height} hidpi_scale=$hidpi_scale xft_dpi=$xft_dpi backend=$(cat "$session/display-backend") xorg_bin=${xorg_binary:-none} xrandr=$(command -v xrandr 2>/dev/null || echo missing) interpreter-baseline"
 echo "GUI_SESSION: stage=x11-ready socket=/tmp/.X11-unix/X$display polls=$i"
 printf 'Xft.dpi: %s\n' "$xft_dpi" > "$session/Xresources"
 if command -v xrdb >/dev/null; then

@@ -129,7 +129,7 @@
     },
     {
       "name": "desktop-profile.sh",
-      "sha256": "e7f63c89bff28b3debd1d55ba7a66e2c023c7e1ac05aff6fe7eabffdb4d2ca89",
+      "sha256": "a1b51d4f13d4fadfd76f5c4540672b68bf12bdaff7dbb9b16c9681be97973d58",
       "mode": "0755"
     },
     {
@@ -424,7 +424,7 @@
     },
     {
       "name": "install.sh",
-      "sha256": "6c6b02c03763bab1daac494bc016bac8e9443152de5147fb368c58c399554e95",
+      "sha256": "04c9e0f2e0d4307c39a09844cb924796779d6533994b2b6cb128efedc4ff39eb",
       "mode": "0755"
     },
     {
@@ -529,7 +529,7 @@
     },
     {
       "name": "nixos-profile.sh",
-      "sha256": "752bb897023bd188185825a374c5d7a712bdb81997e4e6ad663a32ced3a820ad",
+      "sha256": "64eb460d1296fe2267dd5290ac069266b6fb6364f1a60c53f81cab4584b0c821",
       "mode": "0755"
     },
     {
@@ -589,12 +589,12 @@
     },
     {
       "name": "resize-display.sh",
-      "sha256": "f0d1df9a6cff78be141130bcdfce6c41e08ceea27c85f48a86ee069c6131731c",
+      "sha256": "82481898fc6c31d1bab88a23d1bd48bd9c942cea56babc071cac081ddcba6911",
       "mode": "0755"
     },
     {
       "name": "session.sh",
-      "sha256": "82e908e6496ac9285f89fb7ae47a16a2f5150f4550ba38316ea7fc6783b95519",
+      "sha256": "6bbccf537de080de01cbd7ee8d5e29a69fcb23e3aefc6950455317de9fcbf7e8",
       "mode": "0755"
     },
     {
@@ -689,7 +689,7 @@
     },
     {
       "name": "xorg-native.sh",
-      "sha256": "b262ddb6eb9f0a6ea882e24b95b1debd5a88dd4bb004da7f1fb6ec8171ff5abe",
+      "sha256": "bc355883cb74d1684a3c9c3c44ed23a16ddcaec710cb9037c334a4f6643ec936",
       "mode": "0755"
     },
     {

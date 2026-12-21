@@ -506,6 +506,77 @@ static void test_dynamic_resize_policy(void) {
     assert(!lr_desktop_resize_needed(960, 540, 1000, 601));
 }
 
+static void test_duo_folded_to_unfolded_lifecycle(void) {
+    lr_rect no_div = {0.0, 0.0, 0.0, 0.0};
+    double vw = 0.0, vh = 0.0;
+    uint16_t folded_w = 0, folded_h = 0;
+    uint16_t port_626_w = 0, port_626_h = 0;
+    uint16_t land_890_w = 0, land_890_h = 0;
+    uint16_t port_669_w = 0, port_669_h = 0;
+    uint16_t land_951_w = 0, land_951_h = 0;
+
+    // 1) Boot folded on outer cover screen (393x852 @ 3x, safe 59/34) with portrait deck:
+    // produces a ~1:1 square top viewport above the deck (393x441 pt -> 1180x1322 px).
+    assert(lr_desktop_target_viewport(393.0, 852.0, 59.0, 34.0, 0.0, 0.0,
+                                      false, no_div, true, false, &vw, &vh));
+    assert(fabs(vw - 393.0) < 1e-6 && vh > 400.0 && vh < 480.0);
+    lr_desktop_viewport_geometry(vw, vh, 3.0, true, &folded_w, &folded_h);
+    assert(folded_w == 1180 && folded_h == 1322);
+    double folded_aspect = (double)folded_w / (double)folded_h;
+    assert(folded_aspect > 0.80 && folded_aspect < 1.15);
+
+    // 2) Unfold to inner portrait (626x890 @ 3x, safe 59/34): portrait deck active,
+    // target viewport widens to 626x466 pt -> 1878x1398 px, MUST trigger resize!
+    assert(lr_desktop_target_viewport(626.0, 890.0, 59.0, 34.0, 0.0, 0.0,
+                                      false, no_div, true, false, &vw, &vh));
+    assert(fabs(vw - 626.0) < 1e-6 && vh > 450.0 && vh < 490.0);
+    lr_desktop_viewport_geometry(vw, vh, 3.0, true, &port_626_w, &port_626_h);
+    assert(port_626_w == 1878 && port_626_h == 1398);
+    assert(lr_desktop_resize_needed(folded_w, folded_h, port_626_w, port_626_h));
+
+    // 3) Rotate unfolded inner screen to landscape (890x626 @ 3x): deck hides,
+    // full-screen 890x626 pt -> 2670x1878 px, MUST trigger resize!
+    assert(lr_desktop_target_viewport(890.0, 626.0, 0.0, 21.0, 59.0, 59.0,
+                                      false, no_div, true, false, &vw, &vh));
+    assert(fabs(vw - 890.0) < 1e-6 && fabs(vh - 626.0) < 1e-6);
+    lr_desktop_viewport_geometry(vw, vh, 3.0, true, &land_890_w, &land_890_h);
+    assert(land_890_w == 2670 && land_890_h == 1878);
+    assert(lr_desktop_resize_needed(port_626_w, port_626_h, land_890_w, land_890_h));
+
+    // 4) Alternate Duo inner dimensions (669x951 @ 3x portrait -> 951x669 @ 3x landscape):
+    assert(lr_desktop_target_viewport(669.0, 951.0, 59.0, 34.0, 0.0, 0.0,
+                                      false, no_div, true, false, &vw, &vh));
+    assert(fabs(vw - 669.0) < 1e-6 && vh > 500.0 && vh < 540.0);
+    lr_desktop_viewport_geometry(vw, vh, 3.0, true, &port_669_w, &port_669_h);
+    assert(port_669_w == 2008 && port_669_h == 1554);
+    assert(lr_desktop_resize_needed(folded_w, folded_h, port_669_w, port_669_h));
+
+    assert(lr_desktop_target_viewport(951.0, 669.0, 0.0, 21.0, 59.0, 59.0,
+                                      false, no_div, true, false, &vw, &vh));
+    assert(fabs(vw - 951.0) < 1e-6 && fabs(vh - 669.0) < 1e-6);
+    lr_desktop_viewport_geometry(vw, vh, 3.0, true, &land_951_w, &land_951_h);
+    assert(land_951_w == 2854 && land_951_h == 2008);
+    assert(lr_desktop_resize_needed(port_669_w, port_669_h, land_951_w, land_951_h));
+
+    // 5) Half-folded Duo laptop pose -> top pane above hinge, then back to folded outer screen.
+    lr_rect hinge = {0.0, 440.0, 840.0, 20.0};
+    assert(lr_desktop_target_viewport(840.0, 900.0, 24.0, 20.0, 0.0, 0.0,
+                                      true, hinge, true, false, &vw, &vh));
+    assert(fabs(vw - 840.0) < 1e-6 && fabs(vh - 410.0) < 1e-6);
+    uint16_t half_w = 0, half_h = 0;
+    lr_desktop_viewport_geometry(vw, vh, 3.0, true, &half_w, &half_h);
+    assert(half_w == 2520 && half_h == 1230);
+    assert(lr_desktop_resize_needed(land_890_w, land_890_h, half_w, half_h));
+    assert(lr_desktop_resize_needed(half_w, half_h, folded_w, folded_h));
+
+    // 6) Relative touchpad (DeX) keeps full bounds; invalid inputs return false.
+    assert(lr_desktop_target_viewport(626.0, 890.0, 59.0, 34.0, 0.0, 0.0,
+                                      false, no_div, true, true, &vw, &vh));
+    assert(fabs(vw - 626.0) < 1e-6 && fabs(vh - 890.0) < 1e-6);
+    assert(!lr_desktop_target_viewport(0.0, 890.0, 0.0, 0.0, 0.0, 0.0,
+                                       false, no_div, true, false, &vw, &vh));
+}
+
 static void test_trackpad_scroll_and_tap_drag(void) {
     lr_scroll_accumulator acc = {0.0, 0.0};
     int sx = 0, sy = 0;
@@ -554,10 +625,11 @@ int main(void) {
     test_viewport_dynamic_resolution();
     test_portrait_unfolded_deck_layout();
     test_dynamic_resize_policy();
+    test_duo_folded_to_unfolded_lifecycle();
     test_trackpad_scroll_and_tap_drag();
     test_resolution_and_hidpi_defaults();
     test_duo_fold_detection();
     test_duo_laptop_layout();
-    puts("DISPLAY_POLICY_DUO_PASS retina-fit, viewport-fit, portrait-deck, dynamic-resize, trackpad-scroll, default-res, hidpi, duo-fold, duo-layout");
+    puts("DISPLAY_POLICY_DUO_PASS retina-fit, viewport-fit, portrait-deck, dynamic-resize, duo-unfold-lifecycle, trackpad-scroll, default-res, hidpi, duo-fold, duo-layout");
     return 0;
 }

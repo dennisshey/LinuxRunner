@@ -4,13 +4,13 @@ set -eu
 verify_resources
 [ "$(uname -m)" = aarch64 ] || support_fail GUI_SUPPORT architecture
 if command -v apk >/dev/null; then
-    packages='xvfb x11vnc xclock libx11-dev libxcb-dev build-base pkgconf binutils xterm font-misc-misc font-dejavu fontconfig xauth xrandr setxkbmap xmodmap'
+    packages='xvfb xorg-server x11vnc xclock libx11-dev libxcb-dev build-base pkgconf binutils xterm font-misc-misc font-dejavu fontconfig xauth xrandr setxkbmap xmodmap'
     if ! apk info -e $packages >/dev/null 2>&1; then apk add --no-cache $packages; fi
 elif command -v apt-get >/dev/null; then
     /usr/lib/linuxrunner/initialize-debian.sh
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
-    apt-get install -y --no-install-recommends busybox procps xvfb x11vnc xauth x11-xserver-utils x11-utils x11-apps libx11-dev libxcb1-dev build-essential pkg-config binutils xterm xfonts-base fonts-dejavu-core fontconfig dbus-daemon dbus-x11 librsvg2-common
+    apt-get install -y --no-install-recommends busybox procps xvfb xserver-xorg-core x11vnc xauth x11-xserver-utils x11-utils x11-apps libx11-dev libxcb1-dev build-essential pkg-config binutils xterm xfonts-base fonts-dejavu-core fontconfig dbus-daemon dbus-x11 librsvg2-common
     dbus-uuidgen --ensure
 elif command -v pacman >/dev/null; then
     /bin/sh ./desktop-profile.sh repair
@@ -19,6 +19,8 @@ fi
 for command in Xvfb x11vnc xauth xrandr fc-match gcc pkg-config readelf; do
     command -v "$command" >/dev/null || support_fail GUI_SUPPORT "command-missing:$command"
 done
+. "$(dirname "$0")/xorg-native.sh"
+lr_xorg_binary >/dev/null || support_fail GUI_SUPPORT command-missing:Xorg
 pkg-config --exists x11 xcb || support_fail GUI_SUPPORT X11-XCB-development-files
 font=$(fc-match -f '%{file}' DejaVuSans)
 [ -r "$font" ] || support_fail GUI_SUPPORT fonts-missing

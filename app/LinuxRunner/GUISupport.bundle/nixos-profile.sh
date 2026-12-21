@@ -83,7 +83,7 @@ gpu_prepare() {
 }
 check() {
     missing= optional=
-    missing_commands $gui_commands && missing=gui
+    { missing_commands $gui_commands || [ ! -x "$profile/bin/Xorg" ]; } && missing=gui
     helpers_missing && missing=${missing:+$missing,}helpers
     { missing_commands $desktop_commands || [ ! -r "$desktop_menu" ]; } && missing=${missing:+$missing,}desktop
     { have pulseaudio && have parec && [ -x audio-relay ]; } || optional=audio
@@ -112,7 +112,7 @@ repair() {
         stage "Downloading the NixOS package channel"
         nix-channel --update "$channel" > "$log" 2>&1 || { cat "$log"; classify channel; support_fail PROFILE nix-channel; }
     fi
-    if missing_commands $gui_commands; then nix_install "X server and display support" $gui_packages || support_fail PROFILE gui-packages; fi
+    if missing_commands $gui_commands || [ ! -x "$profile/bin/Xorg" ]; then nix_install "X server and display support" $gui_packages || support_fail PROFILE gui-packages; fi
     if missing_commands $desktop_commands || [ ! -r "$desktop_menu" ]; then nix_install "desktop (window manager, panel, file manager)" $desktop_packages || support_fail PROFILE desktop-packages; fi
     # Full-colour launcher icons (system-file-manager…): nixpkgs' Adwaita is
     # symbolic-only and the legacy set is separate. Both carry the same license
