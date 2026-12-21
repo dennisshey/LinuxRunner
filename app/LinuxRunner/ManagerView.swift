@@ -2284,10 +2284,25 @@ private struct DesktopControlSettings: View {
     @AppStorage("LinuxRunnerInput.touchpadGain") private var touchpadGain = 1.5
     @AppStorage("LinuxRunnerInput.mouseGain") private var mouseGain = 1.0
     @AppStorage("LinuxRunnerInput.scrollGain") private var scrollGain = 1.0
-    @AppStorage("LinuxRunnerDesktop.portraitTouchpad") private var portraitTouchpad = true
+    @State private var portraitTouchpad: Bool
     private let tick = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
     let openDesktop: (() -> Void)?
-    init(controller: LRGUIViewController, openDesktop: (() -> Void)? = nil) { _handle = StateObject(wrappedValue: DesktopControlHandle(controller)); self.openDesktop = openDesktop }
+    private static func defaultPortraitTouchpad(for controller: LRGUIViewController?) -> Bool {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let isDuo = UIDevice.current.model.hasPrefix("iPhone")
+        let screen = controller?.viewIfLoaded?.window?.screen ?? UIScreen.main
+        return lr_portrait_deck_default_enabled(
+            isPad, isDuo,
+            Double(screen.bounds.width), Double(screen.bounds.height),
+            Double(screen.nativeScale)
+        )
+    }
+    init(controller: LRGUIViewController, openDesktop: (() -> Void)? = nil) {
+        _handle = StateObject(wrappedValue: DesktopControlHandle(controller))
+        self.openDesktop = openDesktop
+        let saved = UserDefaults.standard.object(forKey: "LinuxRunnerDesktop.portraitTouchpad") as? Bool
+        _portraitTouchpad = State(initialValue: saved ?? Self.defaultPortraitTouchpad(for: controller))
+    }
     private func action(_ name: String) {
         let controller = handle.controller
         dismiss()
@@ -2331,7 +2346,10 @@ private struct DesktopControlSettings: View {
                 Section("Input") {
                     Button(state["touchpad"] as? Bool == true ? "Show Desktop on This Device" : state["trackpadRequested"] as? Bool == true ? "Cancel Trackpad Connection" : "Use iPhone as Trackpad") { action("touchpad") }
                     if state["trackpadReady"] as? Bool != true { Text("Enables external output and opens trackpad controls when a separate display and desktop frame are available.").font(.caption).foregroundColor(.secondary) }
-                    Toggle("Touchpad below the desktop in portrait", isOn: $portraitTouchpad)
+                    Toggle("Touchpad below the desktop in portrait", isOn: Binding(get: { portraitTouchpad }, set: { value in
+                        UserDefaults.standard.set(value, forKey: "LinuxRunnerDesktop.portraitTouchpad")
+                        portraitTouchpad = value
+                    }))
                     Text("Uses the space under the desktop on iPhone in portrait. It hides while the keyboard is open; landscape and external displays are unchanged.").font(.caption).foregroundColor(.secondary)
                     Text("Touchpad sensitivity: \(touchpadGain, specifier: "%.2g")×").font(.caption)
                     Slider(value: $touchpadGain, in: 0.25...4, step: 0.25).accessibilityLabel("Touchpad sensitivity")

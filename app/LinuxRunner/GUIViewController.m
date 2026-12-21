@@ -531,7 +531,13 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
 }
 - (BOOL)portraitTouchpadEnabled{
     id v=[NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerDesktop.portraitTouchpad"];
-    return v?[v boolValue]:YES;
+    if(v)return [v boolValue];
+    BOOL isPad=UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad;
+    BOOL isDuo=_duoHingeOpen||_duoFoldReported||[UIDevice.currentDevice.model hasPrefix:@"iPhone"];
+    UIScreen *screen=self.window.screen?:UIScreen.mainScreen;
+    CGSize sz=screen?screen.bounds.size:CGSizeZero;
+    CGFloat scale=screen?screen.nativeScale:1.0;
+    return lr_portrait_deck_default_enabled(isPad,isDuo,sz.width,sz.height,scale)?YES:NO;
 }
 // Instructional text (OLED care): show, then fade after LR_TOUCHPAD_HINT_SECONDS.
 - (void)showHint:(UIView *)label{
@@ -2237,9 +2243,17 @@ static NSString *LRSessionGraphicsMode(void){
     _resizeRequestSeq=0;
     CGSize startViewport=[self desktopTargetViewportSize];
     CGFloat startScale=[self fitTargetNativeScale];
-    NSString *geometry=_desktopMode&&_resolution.selectedSegmentIndex==4?[self fitScreenGeometryForSize:startViewport]:@[@"640x480",@"800x600",@"1024x768",@"960x540"][_resolution.selectedSegmentIndex];
+    BOOL fitMode=_desktopMode&&_resolution.selectedSegmentIndex==4;
+    NSString *geometry=fitMode?[self fitScreenGeometryForSize:startViewport]:@[@"640x480",@"800x600",@"1024x768",@"960x540"][_resolution.selectedSegmentIndex];
     unsigned gw=0,gh=0;if(sscanf(geometry.UTF8String,"%ux%u",&gw,&gh)==2)[LRRuntimeBridge setDesktopDisplayWidth:gw height:gh];   // KMS compositors use exactly this size
-    NSInteger hidpiScale=[LRRuntimeBridge resolvedDesktopHiDPIScaleForNativeScale:startScale width:gw height:gh];
+    unsigned hidpiW=gw,hidpiH=gh;
+    if(fitMode){
+        CGSize fullScreen=[self desktopFullScreenSize];
+        uint16_t fw=0,fh=0;
+        lr_desktop_geometry_scaled(fullScreen.width,fullScreen.height,startScale,[self fitHardwareAccelerated],&fw,&fh);
+        hidpiW=fw;hidpiH=fh;
+    }
+    NSInteger hidpiScale=[LRRuntimeBridge resolvedDesktopHiDPIScaleForNativeScale:startScale width:hidpiW height:hidpiH];
     NSLog(@"[LinuxRunnerDisplay] start viewport=%.1fx%.1f nativeScale=%.2f target=%ux%u hidpi=%ldx metal=%d hw=%d resIdx=%ld",
           startViewport.width, startViewport.height, startScale, gw, gh, (long)hidpiScale,
           _surface.metal != nil, [self fitHardwareAccelerated], (long)_resolution.selectedSegmentIndex);
@@ -2332,6 +2346,17 @@ static NSString *DesktopDegradedNotice(NSString *state){
     UIView *target=[self externalOutputActive]?LRCurrentExternalDisplay.view:_surface;
     UIScreen *screen=target.window.screen?:self.view.window.screen?:UIScreen.mainScreen;
     return screen?screen.nativeScale:1.0;
+}
+- (CGSize)desktopFullScreenSize{
+    if([self externalOutputActive]){
+        UIView *ext=LRCurrentExternalDisplay.view;
+        [ext layoutIfNeeded];
+        return ext.bounds.size;
+    }
+    UIWindow *window=self.view.window;
+    CGSize s=window?window.bounds.size:UIScreen.mainScreen.bounds.size;
+    if(s.width<1||s.height<1)s=self.view.bounds.size;
+    return s;
 }
 - (CGSize)desktopTargetViewportSize{
     if([self externalOutputActive]){
@@ -3199,6 +3224,7 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     [menu addAction:[UIAlertAction actionWithTitle:@"Task Manager" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){UIViewController *tasks=[LinuxRunnerShell makeTaskManagerController];tasks.modalPresentationStyle=UIModalPresentationPageSheet;[self presentViewController:tasks animated:YES completion:nil];}]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Desktop Settings…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){UIViewController *settings=[LinuxRunnerShell makeDesktopSettingsWithController:self];settings.modalPresentationStyle=UIModalPresentationPageSheet;[self presentViewController:settings animated:YES completion:nil];}]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Return to Home" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self done];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Stop Desktop…" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){[self confirmStopDesktop];}]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     return menu;
 }

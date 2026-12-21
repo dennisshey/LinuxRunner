@@ -116,6 +116,49 @@ static void test_resolution_and_hidpi_defaults(void) {
     assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, 960, 540) == 1);
     assert(lr_hidpi_scale(LR_HIDPI_1X, 3.0, 2520, 1288) == 1);
     assert(lr_hidpi_scale(LR_HIDPI_2X, 1.0, 960, 540) == 2);
+
+    // B1 regression: starting Fit in portrait with the portrait deck on 375-pt
+    // Retina phones produces a deck top_region smaller than 1280px long side,
+    // which would lock guest HiDPI to 1x if fed directly to lr_hidpi_scale.
+    // Computing Fit HiDPI against the full unobscured screen keeps 2x for the
+    // whole session (including after rotating to landscape).
+    lr_duo_laptop_layout pdeck;
+    uint16_t tw = 0, th = 0, fw = 0, fh = 0;
+
+    // iPhone X / 12 mini / 13 mini: 375x812 @ 3x, safe 44/34.
+    assert(lr_portrait_deck_layout(375.0, 812.0, 44.0, 34.0, 0.0, 0.0,
+                                   0, 0, true, true, false, 0.0, false, &pdeck));
+    lr_desktop_viewport_geometry(pdeck.top_region.w, pdeck.top_region.h, 3.0, true, &tw, &th);
+    assert(tw == 1126 && th == 1274); // top_region framebuffer alone is < 1280px
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, tw, th) == 1);
+    lr_desktop_geometry_scaled(375.0, 812.0, 3.0, true, &fw, &fh);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, fw, fh) == 2);
+    lr_desktop_geometry_scaled(375.0, 812.0, 3.0, false, &fw, &fh);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, fw, fh) == 2);
+
+    // iPhone SE: 375x667 @ 2x, safe 20/0.
+    assert(lr_portrait_deck_layout(375.0, 667.0, 20.0, 0.0, 0.0, 0.0,
+                                   0, 0, true, true, false, 0.0, false, &pdeck));
+    lr_desktop_viewport_geometry(pdeck.top_region.w, pdeck.top_region.h, 2.0, true, &tw, &th);
+    assert(tw == 750 && th == 718); // top_region framebuffer alone is < 1280x720
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 2.0, tw, th) == 1);
+    lr_desktop_geometry_scaled(375.0, 667.0, 2.0, true, &fw, &fh);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 2.0, fw, fh) == 2);
+    lr_desktop_geometry_scaled(375.0, 667.0, 2.0, false, &fw, &fh);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 2.0, fw, fh) == 2);
+
+    // iPhone Duo: 626x890 @ 3x portrait deck start and 890x626 landscape both resolve to 2x.
+    assert(lr_portrait_deck_layout(626.0, 890.0, 59.0, 34.0, 0.0, 0.0,
+                                   0, 0, true, true, false, 0.0, false, &pdeck));
+    lr_desktop_geometry_scaled(626.0, 890.0, 3.0, true, &fw, &fh);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, fw, fh) == 2);
+    lr_desktop_geometry_scaled(890.0, 626.0, 3.0, true, &fw, &fh);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, fw, fh) == 2);
+
+    // Fixed low-res presets still stay 1x in Auto mode.
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, 1024, 768) == 1);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, 800, 600) == 1);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, 640, 480) == 1);
 }
 
 static void test_duo_fold_detection(void) {
@@ -402,6 +445,40 @@ static void test_portrait_unfolded_deck_layout(void) {
                                     1878, 1398, false, true, false, 0.0, false, &layout));
     assert(!lr_portrait_deck_layout(626.0, 890.0, 59.0, 34.0, 0.0, 0.0,
                                     1878, 1398, true, true, false, 0.0, true, &layout));
+
+    // M2 regression: iPad portrait excludes the unfolded deck by default so iPad
+    // keeps full-screen native resolution (1668x2388), while iPhone Duo (even if
+    // reporting pad idiom) and regular iPhone stay enabled by default.
+    bool ipad_default = lr_portrait_deck_default_enabled(true, false, 834.0, 1194.0, 2.0);
+    assert(!ipad_default);
+    assert(!lr_portrait_deck_default_enabled(true, false, 744.0, 1133.0, 2.0));  // iPad mini
+    assert(!lr_portrait_deck_default_enabled(true, false, 1024.0, 1366.0, 2.0)); // iPad Pro 13"
+    assert(!lr_portrait_deck_default_enabled(true, false, 0.0, 0.0, 2.0));       // missing bounds
+    assert(!lr_portrait_deck_layout(834.0, 1194.0, 24.0, 20.0, 0.0, 0.0,
+                                    1668, 2388, ipad_default, true, false, 0.0, false, &layout));
+    uint16_t ipad_w = 0, ipad_h = 0;
+    lr_desktop_viewport_geometry(834.0, 1194.0, 2.0, true, &ipad_w, &ipad_h);
+    assert(ipad_w == 1668 && ipad_h == 2388);
+    // Explicit user opt-in on iPad still allows the portrait deck.
+    assert(lr_portrait_deck_layout(834.0, 1194.0, 24.0, 20.0, 0.0, 0.0,
+                                   1668, 2388, true, true, false, 0.0, false, &layout));
+
+    // iPhone Duo 626x890 @ 3x: enabled regardless of whether iOS reports phone or pad idiom.
+    bool duo_phone_default = lr_portrait_deck_default_enabled(false, false, 626.0, 890.0, 3.0);
+    bool duo_pad_default = lr_portrait_deck_default_enabled(true, false, 626.0, 890.0, 3.0);
+    bool duo_hinge_default = lr_portrait_deck_default_enabled(true, true, 626.0, 890.0, 3.0);
+    assert(duo_phone_default && duo_pad_default && duo_hinge_default);
+    assert(lr_portrait_deck_layout(626.0, 890.0, 59.0, 34.0, 0.0, 0.0,
+                                   0, 0, duo_pad_default, true, false, 0.0, false, &layout));
+    assert(layout.top_region.w == 626.0 && layout.top_region.h < 890.0 - LR_PORTRAIT_PAD_MIN_HEIGHT);
+    assert(layout.key_row.y >= layout.top_region.y + layout.top_region.h + LR_DUO_DECK_GAP - 1e-9);
+
+    // Regular iPhone portrait: enabled by default.
+    bool phone_default = lr_portrait_deck_default_enabled(false, false, 393.0, 852.0, 3.0);
+    assert(phone_default);
+    assert(lr_portrait_deck_default_enabled(false, false, 375.0, 667.0, 2.0));
+    assert(lr_portrait_deck_layout(393.0, 852.0, 59.0, 34.0, 0.0, 0.0,
+                                   0, 0, phone_default, true, false, 0.0, false, &iphone));
 }
 
 static void test_dynamic_resize_policy(void) {

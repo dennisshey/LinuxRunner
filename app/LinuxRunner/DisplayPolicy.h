@@ -343,6 +343,23 @@ static inline bool lr_duo_compute_laptop_layout(double bw, double bh,
 }
 #define LR_PORTRAIT_DECK_PAD_MAX_HEIGHT 280.0
 #define LR_PORTRAIT_DECK_TOP_MIN_HEIGHT 120.0
+// Default for the portrait unfolded deck: enabled on iPhone and iPhone Duo,
+// disabled by default on iPad so iPad portrait stays full-screen unless the
+// user explicitly opts in. Even if an unfolded iPhone Duo reports pad idiom,
+// hinge/fold/model detection or phone-class screen metrics (3x scale or short
+// side < 720 pt; all iPads are >= 744 pt at <= 2x) keep Duo enabled.
+static inline bool lr_portrait_deck_default_enabled(bool is_pad,
+                                                    bool duo_detected,
+                                                    double screen_w,
+                                                    double screen_h,
+                                                    double native_scale) {
+    if (!is_pad || duo_detected) return true;
+    if (isfinite(native_scale) && native_scale >= 2.75) return true;
+    if (isfinite(screen_w) && isfinite(screen_h) && screen_w > 0.0 && screen_h > 0.0) {
+        if (fmin(screen_w, screen_h) < 720.0) return true;
+    }
+    return false;
+}
 // Portrait unfolded deck layout (iPhone Duo unfolded in portrait and iPhone
 // portrait): desktop fills top_region above the bottom deck; bottom deck hosts
 // the same key/modifier row and trackpad used in half-folded Duo laptop mode.
