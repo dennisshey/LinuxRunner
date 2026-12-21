@@ -5,8 +5,11 @@
 #include <stdio.h>
 int main(void){
     size_t bytes=0;assert(lr_rfb_dimensions(640,480,&bytes)&&bytes==1228800);
-    assert(!lr_rfb_dimensions(0,1,&bytes));assert(!lr_rfb_dimensions(2561,1,&bytes));assert(!lr_rfb_dimensions(1,1601,&bytes));
+    assert(!lr_rfb_dimensions(0,1,&bytes));assert(!lr_rfb_dimensions(2881,1,&bytes));assert(!lr_rfb_dimensions(1,2881,&bytes));
     assert(lr_rfb_dimensions(2560,1600,&bytes)&&bytes==16384000);assert(lr_rfb_dimensions(824,1200,&bytes));  // Fit Screen / external displays
+    assert(lr_rfb_dimensions(2670,1878,&bytes)&&bytes==(size_t)2670*1878*4);
+    assert(lr_rfb_dimensions(1878,2670,&bytes)&&bytes==(size_t)1878*2670*4);
+    assert(lr_rfb_dimensions(2880,2880,&bytes)&&bytes==(size_t)2880*2880*4);
     uint8_t storage[4*4*4+32];memset(storage,0xa5,sizeof storage);uint8_t source[16];memset(source,0x42,sizeof source);
     assert(lr_rfb_apply_raw(storage+16,4,4,1,1,2,2,source,16));
     assert(storage[16+(1*4+1)*4]==0x42&&storage[16+(2*4+2)*4]==0x42&&storage[16]==0xa5);

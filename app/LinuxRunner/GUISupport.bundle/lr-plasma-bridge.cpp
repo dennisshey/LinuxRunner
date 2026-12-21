@@ -225,7 +225,7 @@ int main(int argc, char **argv) {
     const int width=dimensions.value(0).toInt(&widthOk), height=dimensions.value(1).toInt(&heightOk);
     const int minWidth = width < height ? 240 : 320;
     const int minHeight = width < height ? 320 : 240;
-    if (getuid()==0 || dimensions.size()!=2 || !widthOk || !heightOk || width<minWidth || height<minHeight || width>2560 || height>1600 || !portOk || port<1024 || port>65535) {
+    if (getuid()==0 || dimensions.size()!=2 || !widthOk || !heightOk || width<minWidth || height<minHeight || width>2880 || height>2880 || !portOk || port<1024 || port>65535) {
         qCritical("PLASMA_BRIDGE: invalid identity, geometry or port"); return 2;
     }
     QFile passwordFile(parser.value("password-file"));

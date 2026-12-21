@@ -38,8 +38,17 @@
         self.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
         self.clearColor = MTLClearColorMake(0, 0, 0, 1);
         self.framebufferOnly = YES;
+        self.autoResizeDrawable = YES;
+        self.contentScaleFactor = UIScreen.mainScreen.nativeScale;
     }
     return self;
+}
+- (void)syncNativeScale {
+    UIScreen *screen = self.window.screen ?: UIScreen.mainScreen;
+    CGFloat scale = screen ? screen.nativeScale : 1.0;
+    if (scale >= 1.0 && fabs(self.contentScaleFactor - scale) > 0.01) {
+        self.contentScaleFactor = scale;
+    }
 }
 - (void)presentPixels:(NSData *)pixels width:(uint16_t)width height:(uint16_t)height {
     [self presentPixels:pixels width:width height:height damage:(LRFrameDamage){0,0,width,height}];
@@ -49,6 +58,7 @@
     size_t bytes;
     if (_failed || !lr_rfb_dimensions(width,height,&bytes) || pixels.length!=bytes) return;
     BOOL resized=width!=_pixelWidth||height!=_pixelHeight;
+    uint16_t prevWidth=_pixelWidth,prevHeight=_pixelHeight;
     if(resized || !lr_rfb_rectangle(width,height,damage.x,damage.y,damage.width,damage.height,&bytes))
         damage=(LRFrameDamage){0,0,width,height};
     // Each reusable slot may contain a DIFFERENT older frame. Accumulate every
@@ -56,6 +66,11 @@
     for(unsigned i=0;i<3;i++)_damage[i]=resized?damage:lr_damage_union(_damage[i],damage);
     _received++; if(_generation!=_submittedGeneration && _pixels)_coalesced++;
     _pixels = pixels; _pixelWidth = width; _pixelHeight = height; _generation++;
+    if (resized) {
+        NSLog(@"[LinuxRunnerMetal] framebuffer=%ux%u (was %ux%u) drawable=%.0fx%.0f bounds=%.1fx%.1f scale=%.2f",
+              width, height, prevWidth, prevHeight, self.drawableSize.width, self.drawableSize.height,
+              self.bounds.size.width, self.bounds.size.height, self.contentScaleFactor);
+    }
     self.hidden = NO; [self setNeedsDisplay];
 }
 - (NSDictionary *)presentationStatistics {
@@ -68,9 +83,17 @@
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
+    [self syncNativeScale];
     if (self.window && _pixels) [self setNeedsDisplay];
 }
+- (void)layoutSubviews {
+    [self syncNativeScale];
+    [super layoutSubviews];
+}
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {
+    NSLog(@"[LinuxRunnerMetal] drawable=%.0fx%.0f bounds=%.1fx%.1f scale=%.2f framebuffer=%ux%u",
+          size.width, size.height, view.bounds.size.width, view.bounds.size.height,
+          view.contentScaleFactor, _pixelWidth, _pixelHeight);
     if (_pixels) [self setNeedsDisplay];
 }
 - (void)fail:(NSString *)reason {

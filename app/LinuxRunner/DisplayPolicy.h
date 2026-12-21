@@ -69,8 +69,8 @@ static inline unsigned lr_desktop_resolution(int saved, bool steamos_ipad, bool 
     if (saved < 0) return 4;
     return saved > 4 ? 4 : (unsigned)saved;
 }
-#define LR_FIT_HW_MAX_WIDTH 2560
-#define LR_FIT_HW_MAX_HEIGHT 1600
+#define LR_FIT_HW_MAX_WIDTH 2880
+#define LR_FIT_HW_MAX_HEIGHT 2880
 #define LR_FIT_SW_MAX_WIDTH 1600
 #define LR_FIT_SW_MAX_HEIGHT 1200
 #define LR_FIT_MIN_WIDTH 320
@@ -123,7 +123,8 @@ static inline void lr_desktop_geometry(double w, double h, uint16_t *width, uint
 // Orientation-preserving Fit geometry matching the actual visible viewport's
 // aspect ratio (unfolded landscape, unfolded portrait, or Duo half-folded top
 // pane), in native physical pixels (points * native_scale), capped to hardware
-// (2560x1600) or software (1600x1200) bounds and aligned to multiples of 8.
+// (2880x2880) or software (1600x1200) bounds and aligned to even pixels so 3x
+// Retina screens (e.g. 626x890 pt -> 1878x2670 px) match 1:1 with zero blur.
 static inline void lr_desktop_viewport_geometry(double w, double h, double native_scale,
                                                 bool hardware_accelerated,
                                                 uint16_t *width, uint16_t *height) {
@@ -155,10 +156,10 @@ static inline void lr_desktop_viewport_geometry(double w, double h, double nativ
         fit_w = pw * down;
         fit_h = ph * down;
     }
-    unsigned uw = (unsigned)llround(fit_w / 8.0) * 8u;
-    unsigned uh = (unsigned)llround(fit_h / 8.0) * 8u;
-    unsigned cap_w = ((unsigned)max_w / 8u) * 8u;
-    unsigned cap_h = ((unsigned)max_h / 8u) * 8u;
+    unsigned uw = (unsigned)llround(fit_w / 2.0) * 2u;
+    unsigned uh = (unsigned)llround(fit_h / 2.0) * 2u;
+    unsigned cap_w = ((unsigned)max_w / 2u) * 2u;
+    unsigned cap_h = ((unsigned)max_h / 2u) * 2u;
     bool portrait = w < h;
     unsigned min_w = portrait ? LR_FIT_MIN_HEIGHT : LR_FIT_MIN_WIDTH;
     unsigned min_h = portrait ? LR_FIT_MIN_WIDTH : LR_FIT_MIN_HEIGHT;
@@ -245,7 +246,9 @@ static inline unsigned lr_hidpi_scale(int mode, double native_scale,
     if (mode == LR_HIDPI_1X) return 1;
     if (mode == LR_HIDPI_2X) return 2;
     if (!isfinite(native_scale) || native_scale < 1.75) return 1;
-    if (width > 0 && height > 0 && (width < 1280 || height < 720)) return 1;
+    uint16_t long_side = width > height ? width : height;
+    uint16_t short_side = width < height ? width : height;
+    if (width > 0 && height > 0 && (long_side < 1280 || short_side < 720)) return 1;
     return 2;
 }
 // iPhone Duo half-folded laptop pose: horizontal fold across the view below
@@ -326,6 +329,108 @@ static inline bool lr_duo_compute_laptop_layout(double bw, double bh,
         trackpad = (lr_rect){
             left + LR_PORTRAIT_PAD_SIDE_MARGIN,
             pad_top,
+            usable_w - 2.0 * LR_PORTRAIT_PAD_SIDE_MARGIN,
+            pad_h
+        };
+    }
+
+    out->top_region = top_region;
+    out->desktop = desktop;
+    out->deck = deck;
+    out->key_row = key_row;
+    out->trackpad = trackpad;
+    return true;
+}
+#define LR_PORTRAIT_DECK_PAD_MAX_HEIGHT 280.0
+#define LR_PORTRAIT_DECK_TOP_MIN_HEIGHT 120.0
+// Default for the portrait unfolded deck: enabled on iPhone and iPhone Duo,
+// disabled by default on iPad so iPad portrait stays full-screen unless the
+// user explicitly opts in. Even if an unfolded iPhone Duo reports pad idiom,
+// hinge/fold/model detection or phone-class screen metrics (3x scale or short
+// side < 720 pt; all iPads are >= 744 pt at <= 2x) keep Duo enabled.
+static inline bool lr_portrait_deck_default_enabled(bool is_pad,
+                                                    bool duo_detected,
+                                                    double screen_w,
+                                                    double screen_h,
+                                                    double native_scale) {
+    if (!is_pad || duo_detected) return true;
+    if (isfinite(native_scale) && native_scale >= 2.75) return true;
+    if (isfinite(screen_w) && isfinite(screen_h) && screen_w > 0.0 && screen_h > 0.0) {
+        if (fmin(screen_w, screen_h) < 720.0) return true;
+    }
+    return false;
+}
+// Portrait unfolded deck layout (iPhone Duo unfolded in portrait and iPhone
+// portrait): desktop fills top_region above the bottom deck; bottom deck hosts
+// the same key/modifier row and trackpad used in half-folded Duo laptop mode.
+// `portrait` is evaluated against unobscured window bounds so opening the iOS
+// software keyboard (which may shrink container bh below bw) never drops the
+// deck or hides the key row.
+static inline bool lr_portrait_deck_layout(double bw, double bh,
+                                           double safe_top, double safe_bottom,
+                                           double safe_left, double safe_right,
+                                           uint16_t pw, uint16_t ph,
+                                           bool enabled, bool portrait,
+                                           bool keyboard_visible, double keyboard_overlap,
+                                           bool relative_mode,
+                                           lr_duo_laptop_layout *out) {
+    if (!out || !enabled || !portrait || relative_mode) return false;
+    if (!isfinite(bw) || !isfinite(bh) || bw <= 0.0 || bh <= 0.0 ||
+        !isfinite(safe_top) || !isfinite(safe_bottom) ||
+        !isfinite(safe_left) || !isfinite(safe_right) ||
+        !isfinite(keyboard_overlap))
+        return false;
+    double left = fmax(0.0, safe_left);
+    double right = fmax(0.0, safe_right);
+    double usable_w = bw - left - right;
+    if (usable_w <= 2.0 * LR_PORTRAIT_PAD_SIDE_MARGIN) return false;
+
+    double top_y = fmax(0.0, safe_top);
+    double kb_inset = (keyboard_visible && keyboard_overlap > 0.0)
+                          ? (keyboard_overlap + LR_DUO_DECK_GAP)
+                          : 0.0;
+    double bottom_limit = bh - fmax(fmax(safe_bottom, LR_PORTRAIT_PAD_MARGIN), kb_inset);
+    double usable_h = bottom_limit - top_y;
+    if (usable_h < LR_PORTRAIT_DECK_TOP_MIN_HEIGHT + LR_DUO_DECK_GAP + LR_DUO_KEY_ROW_HEIGHT)
+        return false;
+
+    double deck_x = left + LR_PORTRAIT_PAD_MARGIN;
+    double deck_w = usable_w - 2.0 * LR_PORTRAIT_PAD_MARGIN;
+    if (deck_w <= 0.0) return false;
+
+    double deck_h = LR_DUO_KEY_ROW_HEIGHT;
+    double pad_h = 0.0;
+    if (!keyboard_visible) {
+        double max_pad = usable_h - LR_PORTRAIT_DECK_TOP_MIN_HEIGHT - 2.0 * LR_DUO_DECK_GAP - LR_DUO_KEY_ROW_HEIGHT;
+        if (max_pad >= LR_DUO_TRACKPAD_MIN_HEIGHT) {
+            pad_h = fmin(max_pad, fmax(LR_PORTRAIT_PAD_MIN_HEIGHT, fmin(LR_PORTRAIT_DECK_PAD_MAX_HEIGHT, usable_h * 0.34)));
+            if (pad_h > max_pad) pad_h = max_pad;
+            deck_h = LR_DUO_KEY_ROW_HEIGHT + LR_DUO_DECK_GAP + pad_h;
+        }
+    }
+
+    double deck_top = bottom_limit - deck_h;
+    double top_h = deck_top - LR_DUO_DECK_GAP - top_y;
+    if (top_h < LR_PORTRAIT_DECK_TOP_MIN_HEIGHT) return false;
+
+    lr_rect top_region = { left, top_y, usable_w, top_h };
+    double aspect_w = (pw > 0 && ph > 0) ? (double)pw : usable_w;
+    double aspect_h = (pw > 0 && ph > 0) ? (double)ph : top_h;
+    double fit = fmin(usable_w / aspect_w, top_h / aspect_h);
+    double dw = aspect_w * fit, dh = aspect_h * fit;
+    lr_rect desktop = {
+        left + (usable_w - dw) / 2.0,
+        top_y + (top_h - dh) / 2.0,
+        dw, dh
+    };
+
+    lr_rect deck = { deck_x, deck_top, deck_w, deck_h };
+    lr_rect key_row = { deck_x, deck_top, deck_w, LR_DUO_KEY_ROW_HEIGHT };
+    lr_rect trackpad = { 0.0, 0.0, 0.0, 0.0 };
+    if (!keyboard_visible && pad_h >= LR_DUO_TRACKPAD_MIN_HEIGHT) {
+        trackpad = (lr_rect){
+            left + LR_PORTRAIT_PAD_SIDE_MARGIN,
+            deck_top + LR_DUO_KEY_ROW_HEIGHT + LR_DUO_DECK_GAP,
             usable_w - 2.0 * LR_PORTRAIT_PAD_SIDE_MARGIN,
             pad_h
         };

@@ -2284,10 +2284,25 @@ private struct DesktopControlSettings: View {
     @AppStorage("LinuxRunnerInput.touchpadGain") private var touchpadGain = 1.5
     @AppStorage("LinuxRunnerInput.mouseGain") private var mouseGain = 1.0
     @AppStorage("LinuxRunnerInput.scrollGain") private var scrollGain = 1.0
-    @AppStorage("LinuxRunnerDesktop.portraitTouchpad") private var portraitTouchpad = true
+    @State private var portraitTouchpad: Bool
     private let tick = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
     let openDesktop: (() -> Void)?
-    init(controller: LRGUIViewController, openDesktop: (() -> Void)? = nil) { _handle = StateObject(wrappedValue: DesktopControlHandle(controller)); self.openDesktop = openDesktop }
+    private static func defaultPortraitTouchpad(for controller: LRGUIViewController?) -> Bool {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let isDuo = UIDevice.current.model.hasPrefix("iPhone")
+        let screen = controller?.viewIfLoaded?.window?.screen ?? UIScreen.main
+        return lr_portrait_deck_default_enabled(
+            isPad, isDuo,
+            Double(screen.bounds.width), Double(screen.bounds.height),
+            Double(screen.nativeScale)
+        )
+    }
+    init(controller: LRGUIViewController, openDesktop: (() -> Void)? = nil) {
+        _handle = StateObject(wrappedValue: DesktopControlHandle(controller))
+        self.openDesktop = openDesktop
+        let saved = UserDefaults.standard.object(forKey: "LinuxRunnerDesktop.portraitTouchpad") as? Bool
+        _portraitTouchpad = State(initialValue: saved ?? Self.defaultPortraitTouchpad(for: controller))
+    }
     private func action(_ name: String) {
         let controller = handle.controller
         dismiss()
@@ -2331,7 +2346,10 @@ private struct DesktopControlSettings: View {
                 Section("Input") {
                     Button(state["touchpad"] as? Bool == true ? "Show Desktop on This Device" : state["trackpadRequested"] as? Bool == true ? "Cancel Trackpad Connection" : "Use iPhone as Trackpad") { action("touchpad") }
                     if state["trackpadReady"] as? Bool != true { Text("Enables external output and opens trackpad controls when a separate display and desktop frame are available.").font(.caption).foregroundColor(.secondary) }
-                    Toggle("Touchpad below the desktop in portrait", isOn: $portraitTouchpad)
+                    Toggle("Touchpad below the desktop in portrait", isOn: Binding(get: { portraitTouchpad }, set: { value in
+                        UserDefaults.standard.set(value, forKey: "LinuxRunnerDesktop.portraitTouchpad")
+                        portraitTouchpad = value
+                    }))
                     Text("Uses the space under the desktop on iPhone in portrait. It hides while the keyboard is open; landscape and external displays are unchanged.").font(.caption).foregroundColor(.secondary)
                     Text("Touchpad sensitivity: \(touchpadGain, specifier: "%.2g")×").font(.caption)
                     Slider(value: $touchpadGain, in: 0.25...4, step: 0.25).accessibilityLabel("Touchpad sensitivity")
@@ -2440,8 +2458,8 @@ private struct DesktopPreferencesView: View {
     @State private var resolution = 4
     @State private var hidpiMode = 0
     @AppStorage("LinuxRunnerDesktop.autoFullscreen") private var autoFullscreen = true
-    @State private var metalPresentation = false
-    private var key: String { "LinuxRunnerDesktop.resolution." + LRRuntimeBridge.activeRootName() }
+    @State private var metalPresentation = true
+    @State private var loaded = false
     var body: some View { Form {
         Section("Next Desktop Start") {
             Picker("Resolution", selection: $resolution) { Text("640 × 480").tag(0); Text("800 × 600").tag(1); Text("1024 × 768").tag(2); Text("960 × 540 · Wide").tag(3); Text("Fit Screen (Retina)").tag(4) }
@@ -2454,11 +2472,23 @@ private struct DesktopPreferencesView: View {
             Text("Desktop Settings provides Fit, Actual Size and Full Screen. Use the restore button to bring controls back.")
         }
         Section("Framebuffer Presentation") {
-            Toggle("Metal Presentation · Experimental", isOn: $metalPresentation)
-            Text("Applies when reopening the viewer. Presents received display updates through Metal, with Core Graphics fallback. Enabled by default for SteamOS on iPad when the Linux Metal GPU is active. The Linux GPU and execution engine are selected separately in Settings › Graphics.").font(.caption)
+            Toggle("Metal Presentation", isOn: $metalPresentation)
+            Text("Applies when reopening the viewer. Presents received display updates through Metal at native Retina scale, with Core Graphics fallback. The Linux GPU and execution engine are selected separately in Settings › Graphics.").font(.caption)
         }
         Section("Execution") { Text("ARM64 interpreter; JIT is not required. The renderer for Linux applications is chosen in Settings › Graphics.").font(.caption) }
-    }.navigationTitle("Display & Gestures").onAppear { resolution = LRRuntimeBridge.desktopResolutionIndex(); hidpiMode = LRRuntimeBridge.desktopHiDPIMode(); metalPresentation = LRRuntimeBridge.desktopMetalPresentationEnabled() }.onChange(of: resolution) { UserDefaults.standard.set($0, forKey: key) }.onChange(of: hidpiMode) { LRRuntimeBridge.setDesktopHiDPIMode($0) }.onChange(of: metalPresentation) { UserDefaults.standard.set($0, forKey: "LinuxRunnerDesktop.metalPresentation") } }
+    }.navigationTitle("Display & Gestures").onAppear {
+        loaded = false
+        resolution = LRRuntimeBridge.desktopResolutionIndex()
+        hidpiMode = LRRuntimeBridge.desktopHiDPIMode()
+        metalPresentation = LRRuntimeBridge.desktopMetalPresentationEnabled()
+        DispatchQueue.main.async { loaded = true }
+    }.onChange(of: resolution) {
+        if loaded { LRRuntimeBridge.setDesktopResolutionIndex($0) }
+    }.onChange(of: hidpiMode) {
+        if loaded { LRRuntimeBridge.setDesktopHiDPIMode($0) }
+    }.onChange(of: metalPresentation) {
+        if loaded { LRRuntimeBridge.setDesktopMetalPresentationEnabled($0) }
+    } }
 }
 /// Graphics renderer for Linux applications, plus live evidence of what actually ran on the GPU.
 // Folders the user picks in Files (iPhone, iCloud Drive, other providers or an

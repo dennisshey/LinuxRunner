@@ -920,13 +920,21 @@ extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 }
 + (void)migrateDesktopResolutionToFitRetina {
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
-    if([d boolForKey:@"lr_migrated_fit_retina_default_v1"])return;
-    if([d boolForKey:@"LinuxRunnerDesktop.landscapeDefault.v1"]){
-        for(NSString *key in d.dictionaryRepresentation.allKeys)
-            if([key hasPrefix:@"LinuxRunnerDesktop.resolution."]&&[d integerForKey:key]==3)
-                [d setInteger:4 forKey:key];
+    if([d boolForKey:@"lr_migrated_fit_retina_default_v2"])return;
+    NSString *prefix=@"LinuxRunnerDesktop.resolution.";
+    for(NSString *key in d.dictionaryRepresentation.allKeys){
+        if(![key hasPrefix:prefix])continue;
+        NSString *root=[key substringFromIndex:prefix.length];
+        NSString *lockedKey=[@"LinuxRunnerDesktop.resolutionUserLocked." stringByAppendingString:root];
+        if(![d boolForKey:lockedKey]&&[d integerForKey:key]!=4){
+            [d setInteger:4 forKey:key];
+        }
+    }
+    if(![d boolForKey:@"LinuxRunnerDesktop.metalPresentationUserLocked"]){
+        [d removeObjectForKey:@"LinuxRunnerDesktop.metalPresentation"];
     }
     [d setBool:YES forKey:@"lr_migrated_fit_retina_default_v1"];
+    [d setBool:YES forKey:@"lr_migrated_fit_retina_default_v2"];
 }
 + (NSInteger)desktopResolutionIndex {
     [self migrateDesktopResolutionToFitRetina];
@@ -934,6 +942,13 @@ extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
     NSString *key=[@"LinuxRunnerDesktop.resolution." stringByAppendingString:self.activeRootName];
     id saved=[d objectForKey:key];
     return lr_desktop_resolution(saved?(int)MAX(0,MIN(4,[saved integerValue])):-1,false,true);
+}
++ (void)setDesktopResolutionIndex:(NSInteger)index {
+    NSInteger clamped=MAX(0,MIN(4,index));
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSString *root=self.activeRootName;
+    [d setInteger:clamped forKey:[@"LinuxRunnerDesktop.resolution." stringByAppendingString:root]];
+    [d setBool:YES forKey:[@"LinuxRunnerDesktop.resolutionUserLocked." stringByAppendingString:root]];
 }
 + (NSInteger)desktopHiDPIMode {
     id saved=[NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerDesktop.hidpiScale"];
@@ -951,8 +966,14 @@ extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
     return (NSInteger)lr_hidpi_scale((int)self.desktopHiDPIMode,nativeScale,w,h);
 }
 + (BOOL)desktopMetalPresentationEnabled {
+    [self migrateDesktopResolutionToFitRetina];
     id choice=[NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerDesktop.metalPresentation"];
-    return choice?[choice boolValue]:(self.activeEnvironmentIsSteamOS&&self.virglActive&&UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPad);
+    return choice?[choice boolValue]:YES;
+}
++ (void)setDesktopMetalPresentationEnabled:(BOOL)enabled {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    [d setBool:enabled forKey:@"LinuxRunnerDesktop.metalPresentation"];
+    [d setBool:YES forKey:@"LinuxRunnerDesktop.metalPresentationUserLocked"];
 }
 + (void)prepareExecutionBackendAtLaunch {
     [self migrateDesktopResolutionToFitRetina];

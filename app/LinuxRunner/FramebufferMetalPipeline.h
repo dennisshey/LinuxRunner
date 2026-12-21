@@ -13,8 +13,12 @@ static id<MTLRenderPipelineState> LRFramebufferPipeline(id<MTLDevice> device, NS
         " const float2 t[4] = {float2(0,0),float2(0,1),float2(1,0),float2(1,1)};\n"
         " return V{float4(p[i],0,1),t[i]}; }\n"
         "fragment float4 lr_frame_fragment(V v [[stage_in]], texture2d<float> image [[texture(0)]]) {\n"
-        " constexpr sampler s(filter::linear,address::clamp_to_edge);\n"
-        " return float4(image.sample(s,v.uv).rgb,1); }\n";
+        " constexpr sampler s_near(filter::nearest,address::clamp_to_edge);\n"
+        " constexpr sampler s_lin(filter::linear,address::clamp_to_edge);\n"
+        " float sx = fwidth(v.uv.x) * float(image.get_width());\n"
+        " float sy = fwidth(v.uv.y) * float(image.get_height());\n"
+        " bool exact = (abs(sx - 1.0f) < 0.02f && abs(sy - 1.0f) < 0.02f) || (abs(sx - 0.5f) < 0.02f && abs(sy - 0.5f) < 0.02f);\n"
+        " return float4((exact ? image.sample(s_near,v.uv) : image.sample(s_lin,v.uv)).rgb,1); }\n";
     id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:error];
     if (!library) return nil;
     MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];

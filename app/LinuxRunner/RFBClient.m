@@ -164,7 +164,7 @@ static double LRTransportClock(void){struct timespec t;clock_gettime(CLOCK_MONOT
     double decodeBegin=metrics?LRTransportClock():0;
     uint8_t header[3];if(![self read:header count:3])return NO;
     uint16_t rects;memcpy(&rects,header+1,2);rects=ntohs(rects);if(rects>4096){[self fail:@"Rectangle count exceeds limit"];return NO;}
-    BOOL changed=NO; LRFrameDamage damage={0};
+    BOOL changed=NO,fbResized=NO; LRFrameDamage damage={0};
     for(unsigned i=0;i<rects;i++){
         uint8_t rh[12];if(![self read:rh count:12])return NO;
         uint16_t x,y,w,h;uint32_t encoding;
@@ -172,7 +172,8 @@ static double LRTransportClock(void){struct timespec t;clock_gettime(CLOCK_MONOT
         x=ntohs(x);y=ntohs(y);w=ntohs(w);h=ntohs(h);encoding=ntohl(encoding);
         size_t bytes;
         if(encoding==0xffffff21){if(x||y||!lr_rfb_dimensions(w,h,&bytes))return NO;
-            _width=w;_height=h;_pixels=[NSMutableData dataWithLength:bytes];changed=YES;damage=(LRFrameDamage){0,0,w,h};continue;}
+            NSLog(@"[LinuxRunnerRFB] NewFBSize %ux%u -> %ux%u",_width,_height,w,h);
+            _width=w;_height=h;_pixels=[NSMutableData dataWithLength:bytes];fbResized=YES;changed=YES;damage=(LRFrameDamage){0,0,w,h};continue;}
         if(encoding==0xffffff11){size_t pb,mb;
             // A cursor is decoration: an unusual one must never end the
             // display connection (that froze the desktop when GNOME hid the
@@ -263,9 +264,9 @@ static double LRTransportClock(void){struct timespec t;clock_gettime(CLOCK_MONOT
         @"rectangles":@(rects),@"damage_bytes":@((uint64_t)damage.width*damage.height*4),
         @"full_frame_bytes":@((uint64_t)_width*_height*4),@"received_bytes":@(_bytes),
         @"decode_delivery_ms":@((LRTransportClock()-decodeBegin)*1000)});
-    // The server blocks an incremental request until dirty pixels exist. Do not
-    // add another 80ms round-trip wait to every interaction.
-    return [self request:YES];
+    // After DesktopSize (NewFBSize), RFC 6143 requires a non-incremental
+    // FramebufferUpdateRequest so the new framebuffer receives full contents.
+    return [self request:!fbResized];
 }
 - (BOOL)hextileX:(uint16_t)x y:(uint16_t)y width:(uint16_t)w height:(uint16_t)h {
     uint8_t bg[4]={0},fg[4]={0},raw[1024];BOOL hasBG=NO,hasFG=NO;

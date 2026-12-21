@@ -132,6 +132,16 @@ if [ "$(id -u)" = 0 ] && [ "$guest_user" != root ]; then
             echo 'GUI_SESSION: native Xorg GPU unavailable; retaining Xvfb'
         fi
     fi
+    if [ ! -f "$session/native-xorg" ] && [ ! -f "$session/steamos-gpu" ] && lr_software_xorg_eligible "$mode" "$kms_desktop"; then
+        mkdir -p /dev/dri
+        [ -c /dev/dri/card0 ] || mknod -m 660 /dev/dri/card0 c 226 0
+        if (exec 3<>/dev/dri/card0) 2>/dev/null; then
+            chown "$uid:$gid" /dev/dri/card0
+            chmod 660 /dev/dri/card0
+            echo enabled > "$session/software-xorg"
+            echo 'GUI_SESSION: software KMS Xorg candidate prepared (/dev/dri/card0, live RandR resize)'
+        fi
+    fi
     # Native-created exchange files are imported with ordinary guest modes.
     # Establish guest credential privacy before either X11 or Plasma starts;
     # Plasma dispatches before the later X11 xauth setup/chmod path.
@@ -165,6 +175,15 @@ if [ "$(id -u)" = 0 ] && [ "$guest_user" = root ] && lr_native_xorg_requested "$
         echo 'GUI_SESSION: native distribution Mesa/Xorg candidate prepared (root session)'
     else
         echo 'GUI_SESSION: native Xorg GPU unavailable; retaining Xvfb'
+    fi
+fi
+if [ "$(id -u)" = 0 ] && [ "$guest_user" = root ] && [ ! -f "$session/native-xorg" ] && [ ! -f "$session/steamos-gpu" ] &&
+    lr_software_xorg_eligible "$mode" "$(cat "$session/desktop-environment" 2>/dev/null || printf linuxrunner)"; then
+    mkdir -p /dev/dri
+    [ -c /dev/dri/card0 ] || mknod -m 660 /dev/dri/card0 c 226 0
+    if (exec 3<>/dev/dri/card0) 2>/dev/null; then
+        echo enabled > "$session/software-xorg"
+        echo 'GUI_SESSION: software KMS Xorg candidate prepared (root session, /dev/dri/card0)'
     fi
 fi
 # Read-only metadata evidence for packaged Chromium/Electron sandbox helpers.
@@ -307,6 +326,12 @@ fi
 xorg_gpu=$steamos_gpu
 [ "$native_xorg" != 1 ] || xorg_gpu=1
 [ "$steamos_gpu" != 1 ] || xorg_binary=/usr/lib/Xorg
+xorg_kms=0
+if [ "$xorg_gpu" = 0 ] && [ "$(cat "$session/software-xorg" 2>/dev/null || true)" = enabled ] &&
+    lr_software_xorg_eligible "$mode" "$desktop_environment" && (exec 3<>/dev/dri/card0) 2>/dev/null; then
+    xorg_binary=$(lr_xorg_binary)
+    xorg_kms=1
+fi
 glx_mode=off
 case "$distro" in debian|arch|archarm|manjaro-arm|manjaro) glx_mode=software;; esac
 [ ! -f "$session/glx-mode" ] || glx_mode=$(cat "$session/glx-mode")
@@ -342,10 +367,14 @@ echo "GUI_CAPTURE: shared-images=$shm_mode"
 export XDG_SESSION_TYPE=x11
 hidpi_scale=1
 [ ! -f "$session/hidpi-scale" ] || hidpi_scale=$(cat "$session/hidpi-scale")
-case "$hidpi_scale" in 1|2) ;; *) hidpi_scale=1;; esac
+case "$hidpi_scale" in 1|2|3) ;; *) hidpi_scale=1;; esac
 xft_dpi=$((96 * hidpi_scale))
 export GDK_SCALE="$hidpi_scale"
-export GDK_DPI_SCALE=$([ "$hidpi_scale" = 2 ] && echo 0.5 || echo 1)
+case "$hidpi_scale" in
+    2) export GDK_DPI_SCALE=0.5;;
+    3) export GDK_DPI_SCALE=0.3333;;
+    *) export GDK_DPI_SCALE=1;;
+esac
 export QT_SCALE_FACTOR="$hidpi_scale"
 export QT_AUTO_SCREEN_SCALE_FACTOR=0
 export QT_FONT_DPI=96
@@ -385,10 +414,10 @@ steamos_software_fallback() {
 width=640 height=480
 if [ -f "$session/geometry" ]; then
     geometry=$(cat "$session/geometry")
-    # A preset or the app's "Fit Screen" size: even WxH within 320x240..2560x1600.
+    # A preset or the app's "Fit Screen" size: even WxH within 240..2880 (at least one side >= 320).
     case "$geometry" in ''|*[!0-9x]*|x*|*x|*x*x*) echo 'GUI_SESSION: invalid display geometry'; exit 2;; esac
     width=${geometry%x*};height=${geometry#*x}
-    if [ "$width" -lt 320 ] || [ "$width" -gt 2560 ] || [ "$height" -lt 240 ] || [ "$height" -gt 1600 ] || [ $((width % 2)) -ne 0 ] || [ $((height % 2)) -ne 0 ]; then echo 'GUI_SESSION: invalid display geometry'; exit 2; fi
+    if [ "$width" -lt 240 ] || [ "$width" -gt 2880 ] || [ "$height" -lt 240 ] || [ "$height" -gt 2880 ] || { [ "$width" -lt 320 ] && [ "$height" -lt 320 ]; } || [ $((width % 2)) -ne 0 ] || [ $((height % 2)) -ne 0 ]; then echo 'GUI_SESSION: invalid display geometry'; exit 2; fi
 fi
 if [ "$steamos_gpu" = 1 ] && ! /opt/linuxrunner/steamos-gpu/bin/graphics-check > "$session/graphics.log" 2>&1; then
     steamos_software_fallback
@@ -400,20 +429,28 @@ start_x_display() {
     if [ "$xorg_gpu" = 1 ]; then
         cp ./steamos-xorg.conf "$session/xorg.conf"
         echo xorg-virgl > "$session/display-backend"
-        echo "GUI_SESSION: starting Xorg/glamor with distribution Mesa, ${width}x${height}"
-        "$xorg_binary" "$DISPLAY" -config "$session/xorg.conf" -logfile "$session/xorg.log" -noreset -nolisten tcp \
+        echo "GUI_SESSION: starting Xorg/glamor with distribution Mesa, ${width}x${height} dpi=${xft_dpi}"
+        "$xorg_binary" "$DISPLAY" -config "$session/xorg.conf" -logfile "$session/xorg.log" -dpi "$xft_dpi" -noreset -nolisten tcp \
             -novtswitch -sharevts -auth "$XAUTHORITY" > "$session/xvfb.log" 2>&1 & xpid=$!
+    elif [ "$xorg_kms" = 1 ]; then
+        sed -e 's|/dev/dri/card1|/dev/dri/card0|' -e 's|"glamor"|"none"|' ./steamos-xorg.conf > "$session/xorg.conf"
+        echo xorg-kms > "$session/display-backend"
+        echo "GUI_SESSION: starting X.Org software KMS display (/dev/dri/card0), ${width}x${height} dpi=${xft_dpi}"
+        "$xorg_binary" "$DISPLAY" -config "$session/xorg.conf" -logfile "$session/xorg.log" -dpi "$xft_dpi" -noreset -nolisten tcp \
+            -novtswitch -sharevts -auth "$XAUTHORITY" "$shm_switch" MIT-SHM "$glx_switch" GLX > "$session/xvfb.log" 2>&1 & xpid=$!
     else
         echo xvfb-software > "$session/display-backend"
-        echo "GUI_SESSION: starting X.Org software display, ${width}x${height}, no JIT"
-        Xvfb "$DISPLAY" -screen 0 "${width}x${height}x24" -nolisten tcp -auth "$XAUTHORITY" "$shm_switch" MIT-SHM "$glx_switch" GLX > "$session/xvfb.log" 2>&1 & xpid=$!
+        echo "GUI_SESSION: starting X.Org software display, ${width}x${height} dpi=${xft_dpi}, no JIT"
+        Xvfb "$DISPLAY" -screen 0 "${width}x${height}x24" -dpi "$xft_dpi" -nolisten tcp -auth "$XAUTHORITY" "$shm_switch" MIT-SHM "$glx_switch" GLX > "$session/xvfb.log" 2>&1 & xpid=$!
     fi
 }
 wait_x_display() {
     # Time based: native Xorg loads the distribution's whole Mesa/LLVM before
     # it listens (Void Linux: ~46 s on the Mac under the interpreter), so it
-    # gets 150 s; Xvfb 10 s. A dead server still ends the wait at once.
-    lr_x_limit=10; [ "${native_xorg:-0}" != 1 ] || lr_x_limit=150
+    # gets 150 s; software KMS Xorg 15 s; Xvfb 10 s. A dead server ends immediately.
+    lr_x_limit=10
+    [ "${xorg_kms:-0}" != 1 ] || lr_x_limit=15
+    [ "${native_xorg:-0}" != 1 ] || lr_x_limit=150
     lr_x_deadline=$(( $(date +%s) + lr_x_limit ))
     # i counts the polls; the x11-ready line reports it (set -u: it must be set).
     i=0
@@ -427,6 +464,13 @@ wait_x_display() {
 start_x_display
 x_ready=0
 if wait_x_display; then x_ready=1; fi
+if [ "$xorg_kms" = 1 ] && [ "$x_ready" = 0 ]; then
+    echo 'GUI_SESSION: software KMS Xorg failed to start; falling back once to Xvfb'
+    kill "$xpid" 2>/dev/null || true; wait "$xpid" 2>/dev/null || true
+    xorg_kms=0
+    start_x_display
+    if wait_x_display; then x_ready=1; fi
+fi
 # The client-side GL qualification (glxinfo) loads the whole Mesa driver a
 # second time, seconds under the interpreter. Once it has passed for this exact
 # Mesa driver, Xorg binary and runtime, later starts verify the server side
