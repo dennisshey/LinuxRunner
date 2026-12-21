@@ -23,6 +23,8 @@ private struct DuoFoldSnapshot: Equatable {
     let division: CGRect
     let hingeOpen: Bool
     let verticalEdge: Int
+    let containerWidth: Int
+    let containerHeight: Int
 }
 
 @available(iOS 27.1, *)
@@ -47,11 +49,13 @@ private struct DuoFoldReaderView: View {
                         active: division != nil,
                         division: division ?? .zero,
                         hingeOpen: hingeOpen,
-                        verticalEdge: Self.edgeCode(verticalEdge)
+                        verticalEdge: Self.edgeCode(verticalEdge),
+                        containerWidth: proxy.size.width.isFinite ? Int(proxy.size.width.rounded()) : 0,
+                        containerHeight: proxy.size.height.isFinite ? Int(proxy.size.height.rounded()) : 0
                     )
                     Color.clear
-                        .onChange(of: snapshot, initial: true) { _, next in
-                            isDuoLaptopActive = Self.deliver(next, to: controller)
+                        .onChange(of: snapshot, initial: true) { prev, next in
+                            isDuoLaptopActive = Self.deliver(next, previous: prev, to: controller)
                         }
                 }
                 .ignoresSafeArea(.all)
@@ -102,13 +106,18 @@ private struct DuoFoldReaderView: View {
         }
     }
 
-    private static func deliver(_ snapshot: DuoFoldSnapshot, to controller: UIViewController) -> Bool {
+    private static func deliver(_ snapshot: DuoFoldSnapshot, previous: DuoFoldSnapshot, to controller: UIViewController) -> Bool {
         guard let gui = guiController(from: controller) else { return false }
-        return gui.updateDuoFoldActive(
+        let active = gui.updateDuoFoldActive(
             snapshot.active,
             divisionRect: snapshot.division,
             hingeOpen: snapshot.hingeOpen,
             verticalEdge: snapshot.verticalEdge
         )
+        if snapshot.containerWidth != previous.containerWidth ||
+            snapshot.containerHeight != previous.containerHeight {
+            gui.duoContainerSizeDidChange(CGSize(width: snapshot.containerWidth, height: snapshot.containerHeight))
+        }
+        return active
     }
 }

@@ -35,6 +35,9 @@ NS_ASSUME_NONNULL_BEGIN
                divisionRect:(CGRect)division
                   hingeOpen:(BOOL)hingeOpen
                verticalEdge:(NSInteger)verticalEdge;
+/// Notifies the desktop controller when its SwiftUI container size changes
+/// (e.g. iPhone Duo folded outer cover screen <-> unfolded inner screen).
+- (void)duoContainerSizeDidChange:(CGSize)size;
 @end
 /// Session graphics default (Settings): mesa, mesa-metal-resident, or mesa-metal-verify.
 extern NSString *const LRGraphicsModeDefaultsKey;

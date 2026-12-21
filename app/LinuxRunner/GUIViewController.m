@@ -375,6 +375,8 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void);
 @property uint8_t padClickPendingButton;
 @property(nullable,copy) void (^relativeTouchpadChanged)(BOOL enabled);
 @property(nullable,copy) void (^keyboardVisibilityChanged)(BOOL visible);
+@property(nullable,copy) void (^boundsChanged)(CGSize size);
+@property CGSize lastReportedBoundsSize;
 @property CGRect duoTopRegion;
 @property(nullable) UIView *duoKeyRow;
 @property(nullable) UIButton *duoKeyboardButton;
@@ -691,6 +693,10 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     UIEdgeInsets safe=self.safeAreaInsets;
     _softwareKeyboardHeight=[self softwareKeyboardOverlapInSelf];
     CGFloat W=self.bounds.size.width,H=self.bounds.size.height;
+    if(W>=1&&H>=1&&(fabs(W-_lastReportedBoundsSize.width)>1.0||fabs(H-_lastReportedBoundsSize.height)>1.0)){
+        _lastReportedBoundsSize=CGSizeMake(W,H);
+        if(_boundsChanged)_boundsChanged(_lastReportedBoundsSize);
+    }
     lr_duo_laptop_layout duo;
     lr_rect division={_duoDivisionRect.origin.x,_duoDivisionRect.origin.y,_duoDivisionRect.size.width,_duoDivisionRect.size.height};
     BOOL layoutDuo=_duoLaptopActive&&_desktopControls&&!_relativeTouchpad&&_duoFoldReported&&
@@ -1357,8 +1363,10 @@ extern int lr_drm_scanout_copy(void *dst, size_t capacity, uint64_t serial, stru
 @property CFTimeInterval lastRequestedResizeTime;
 @property uint64_t resizeRequestSeq;
 @property CGSize lastObservedViewportSize;
+@property BOOL pendingResizeRetry;
 - (void)updateStorageActivity;
 - (void)syncDuoLaptopActivation;
+- (void)handleViewportGeometryChange:(NSString *)reason;
 - (void)scheduleDynamicDesktopResize;
 - (void)cancelPendingDynamicResize;
 - (void)resetLastRequestedResize;
@@ -1573,7 +1581,8 @@ static NSString *DesktopDegradedNotice(NSString *state);
     // Fit measures the framebuffer after the immersive toolbar/nav layout.
     if(_desktopMode&&self.view.bounds.size.width>self.view.bounds.size.height){id automatic=[NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerDesktop.autoFullscreen"];if(!automatic||[automatic boolValue])[self setImmersive:YES animated:NO];}
     [self.navigationController.view layoutIfNeeded];[self.view layoutIfNeeded];
-    if(_autoLaunchPending){_autoLaunchPending=NO;_repairAttempted=NO;[self run:_desktopMode?@"desktop":@"custom"];}}
+    if(_autoLaunchPending){_autoLaunchPending=NO;_repairAttempted=NO;[self run:_desktopMode?@"desktop":@"custom"];}
+    else if(_desktopMode)[self handleViewportGeometryChange:@"viewDidAppear"];}
 - (void)viewDidDisappear:(BOOL)animated{
     [super viewDidDisappear:animated];
     // Opening our settings/logs must not detach the retained display transport.
@@ -1654,6 +1663,7 @@ static NSString *DesktopDegradedNotice(NSString *state);
     __weak typeof(self) weakDuo=self;
     _surface.relativeTouchpadChanged=^(BOOL enabled){(void)enabled;[weakDuo syncDuoLaptopActivation];};
     _surface.keyboardVisibilityChanged=^(BOOL visible){if(!visible)[weakDuo scheduleDynamicDesktopResize];};
+    _surface.boundsChanged=^(CGSize size){(void)size;[weakDuo handleViewportGeometryChange:@"surface-bounds"];};
     _modifierButtons=[NSMutableArray new];
     UIStackView *toolbar=[UIStackView new];_inputToolbar=toolbar;toolbar.spacing=4;toolbar.distribution=UIStackViewDistributionFillEqually;
     UIStackView *arrows=[UIStackView new];arrows.spacing=4;arrows.distribution=UIStackViewDistributionFillEqually;
@@ -2242,6 +2252,7 @@ static NSString *LRSessionGraphicsMode(void){
     [self resetLastRequestedResize];
     _resizeRequestSeq=0;
     CGSize startViewport=[self desktopTargetViewportSize];
+    _lastObservedViewportSize=startViewport;
     CGFloat startScale=[self fitTargetNativeScale];
     BOOL fitMode=_desktopMode&&_resolution.selectedSegmentIndex==4;
     NSString *geometry=fitMode?[self fitScreenGeometryForSize:startViewport]:@[@"640x480",@"800x600",@"1024x768",@"960x540"][_resolution.selectedSegmentIndex];
@@ -2364,35 +2375,21 @@ static NSString *DesktopDegradedNotice(NSString *state){
         [ext layoutIfNeeded];
         return ext.bounds.size;
     }
-    if(_surface)[_surface layoutIfNeeded];
     UIWindow *window=self.view.window;
-    if(_duoLaptopActive){
-        if(_surface.duoTopRegion.size.width>=1&&_surface.duoTopRegion.size.height>=1)
-            return _surface.duoTopRegion.size;
-        CGRect bounds=window?window.bounds:self.view.bounds;
-        UIEdgeInsets safe=window?window.safeAreaInsets:self.view.safeAreaInsets;
-        CGRect divisionRect=window?[self.view convertRect:_duoDivisionRect toView:window]:_duoDivisionRect;
-        lr_rect division={divisionRect.origin.x,divisionRect.origin.y,divisionRect.size.width,divisionRect.size.height};
-        lr_duo_laptop_layout duo;
-        if(lr_duo_compute_laptop_layout(bounds.size.width,bounds.size.height,
-            safe.top,safe.bottom,safe.left,safe.right,
-            _surface.pixelWidth,_surface.pixelHeight,
-            division,_surface.softwareKeyboardVisible,&duo))
-            return CGSizeMake(duo.top_region.w,duo.top_region.h);
-    }
-    if(_desktopMode&&!_surface.relativeTouchpad&&[_surface portraitTouchpadEnabled]){
-        CGRect full=window?window.bounds:(_surface.bounds.size.width>=1&&_surface.bounds.size.height>=1?_surface.bounds:self.view.bounds);
-        if(full.size.height>full.size.width){
-            if(_surface.portraitTopRegion.size.width>=1&&_surface.portraitTopRegion.size.height>=1)
-                return _surface.portraitTopRegion.size;
-            UIEdgeInsets safe=window?window.safeAreaInsets:self.view.safeAreaInsets;
-            lr_duo_laptop_layout pdeck;
-            if(lr_portrait_deck_layout(full.size.width,full.size.height,
-                safe.top,safe.bottom,safe.left,safe.right,
-                _surface.pixelWidth,_surface.pixelHeight,
-                true,true,false,0.0,false,&pdeck))
-                return CGSizeMake(pdeck.top_region.w,pdeck.top_region.h);
-        }
+    CGRect full=window?window.bounds:self.view.bounds;
+    if(full.size.width<1||full.size.height<1)full=_surface.bounds;
+    UIEdgeInsets safe=window?window.safeAreaInsets:self.view.safeAreaInsets;
+    CGRect divisionRect=(_duoFoldActive&&!CGRectIsEmpty(_duoDivisionRect))
+        ?(window?[self.view convertRect:_duoDivisionRect toView:window]:_duoDivisionRect)
+        :CGRectZero;
+    lr_rect division={divisionRect.origin.x,divisionRect.origin.y,divisionRect.size.width,divisionRect.size.height};
+    BOOL portraitDeck=_desktopMode&&[_surface portraitTouchpadEnabled];
+    double outW=full.size.width,outH=full.size.height;
+    if(lr_desktop_target_viewport(full.size.width,full.size.height,
+        safe.top,safe.bottom,safe.left,safe.right,
+        _duoLaptopActive&&_duoFoldActive,division,
+        portraitDeck,_surface.relativeTouchpad,&outW,&outH)){
+        return CGSizeMake(outW,outH);
     }
     CGSize s=_surface.bounds.size;
     if(s.width<1||s.height<1)s=self.view.bounds.size;
@@ -2419,6 +2416,7 @@ static const CFTimeInterval LRResizeRequestExpirySeconds=2.5;
 - (void)cancelPendingDynamicResize{
     [_resizeDebounceTimer invalidate];
     _resizeDebounceTimer=nil;
+    _pendingResizeRetry=NO;
 }
 - (void)scheduleDynamicDesktopResize{
     if(!_desktopMode||_resolution.selectedSegmentIndex!=4)return;
@@ -2439,7 +2437,12 @@ static const CFTimeInterval LRResizeRequestExpirySeconds=2.5;
     if(!_sessionURL||_sessionTerminal.sessionPid<=0)return;
     if([NSFileManager.defaultManager fileExistsAtPath:[_sessionURL URLByAppendingPathComponent:@"stop"].path])return;
     NSString *state=[NSString stringWithContentsOfURL:[_sessionURL URLByAppendingPathComponent:@"desktop-state"] encoding:NSUTF8StringEncoding error:nil];
-    if(![state containsString:@"ready=1"])return;
+    if(![state containsString:@"ready=1"]){
+        _pendingResizeRetry=YES;
+        NSLog(@"[LinuxRunnerResize] deferred reason=desktop-not-ready");
+        return;
+    }
+    _pendingResizeRetry=NO;
     CGSize viewport=[self desktopTargetViewportSize];
     if(viewport.width<1||viewport.height<1)return;
     uint16_t targetW=0,targetH=0;
@@ -2467,10 +2470,11 @@ static const CFTimeInterval LRResizeRequestExpirySeconds=2.5;
         return;
     }
     self.directScanoutForceFull=YES;
-    NSLog(@"[LinuxRunnerResize] request before=%ux%u target=%ux%u viewport=%.1fx%.1f scale=%.2f duo=%d portraitDeck=%d",
+    NSString *backend=[LRDiagnosticTailString(LRReadDiagnosticTail([_sessionURL URLByAppendingPathComponent:@"display-backend"],64)) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSLog(@"[LinuxRunnerResize] request before=%ux%u target=%ux%u viewport=%.1fx%.1f scale=%.2f backend=%@ hingeOpen=%d duo=%d portraitDeck=%d",
           curW, curH, targetW, targetH, viewport.width, viewport.height, [self fitTargetNativeScale],
-          _duoLaptopActive, _surface.portraitDeckActive);
-    [LRRuntimeBridge logCategory:@"GUI_RESIZE" event:[NSString stringWithFormat:@"requested=%ux%u current=%ux%u viewport=%.0fx%.0f duo=%d portraitDeck=%d",targetW,targetH,curW,curH,viewport.width,viewport.height,_duoLaptopActive,_surface.portraitDeckActive]];
+          backend.length ? backend : @"unknown", _duoHingeOpen, _duoLaptopActive, _surface.portraitDeckActive);
+    [LRRuntimeBridge logCategory:@"GUI_RESIZE" event:[NSString stringWithFormat:@"requested=%ux%u current=%ux%u viewport=%.0fx%.0f backend=%@ hingeOpen=%d duo=%d portraitDeck=%d",targetW,targetH,curW,curH,viewport.width,viewport.height,backend.length?backend:@"unknown",_duoHingeOpen,_duoLaptopActive,_surface.portraitDeckActive]];
 }
 // iPad / hardware keyboard: app actions on Control-Option-Command, a combination
 // Linux desktops do not use, so every other key (Command is Super) still
@@ -2653,7 +2657,8 @@ static const CFTimeInterval LRResizeRequestExpirySeconds=2.5;
     }
     NSString *progress=mapped?@"Linux application window mapped":@"Waiting for Linux application window — keep this screen open";
     if(_desktopMode){NSString *desktopState=[NSString stringWithContentsOfURL:[_sessionURL URLByAppendingPathComponent:@"desktop-state"] encoding:NSUTF8StringEncoding error:nil];progress=[desktopState containsString:@"ready=1"]&&_desktopPainted?(DesktopDegradedNotice(desktopState)?:@"Desktop ready"):@"Starting desktop components — keep this screen open";
-        if([desktopState containsString:@"ready=1"]&&_desktopPainted&&_startState==LRStartSession){_startState=LRStartIdle;[self hideStartPanel];[self desktopStartLog:@"stage=painted components=verified"];[self scheduleDynamicDesktopResize];}
+        if([desktopState containsString:@"ready=1"]&&_desktopPainted&&_startState==LRStartSession){_startState=LRStartIdle;_pendingResizeRetry=NO;[self hideStartPanel];[self desktopStartLog:@"stage=painted components=verified"];[self scheduleDynamicDesktopResize];}
+        else if([desktopState containsString:@"ready=1"]&&_desktopPainted&&_pendingResizeRetry){_pendingResizeRetry=NO;[self scheduleDynamicDesktopResize];}
         if([desktopState containsString:@"ready=1"]&&_desktopPainted)[self verifyDesktopInput];
         if(DesktopDegradedNotice(desktopState))progress=DesktopDegradedNotice(desktopState);
         if([desktopState containsString:@"ready=1"]&&_queuedDesktopApplication){NSDictionary *app=_queuedDesktopApplication;_queuedDesktopApplication=nil;[self launchDesktopApplication:app];}}
@@ -2900,7 +2905,7 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     // Avoid retaining a screen containing guest data in iOS's app switcher.
     _surface.hidden=YES;
 }
-- (void)foreground{if(_desktopMode)[LRRuntimeBridge desktopTrace:@"lifecycle" result:@"info" detail:[NSString stringWithFormat:@"app active start-state=%ld client=%d session-pid=%d",(long)_startState,_client!=nil,_sessionTerminal.sessionPid]];_surface.hidden=NO;self.directScanoutForceFull=YES;if(_viewerVisible)[_surface focusKeyboard];if(_client)[self drainFrameForClient:_client];if(_surface.metal)[_surface.metal setNeedsDisplay];if(_desktopMode&&!_client&&_sessionTerminal.sessionPid>0&&![NSFileManager.defaultManager fileExistsAtPath:[_sessionURL URLByAppendingPathComponent:@"stop"].path])[self connectDesktopViewer];}
+- (void)foreground{if(_desktopMode)[LRRuntimeBridge desktopTrace:@"lifecycle" result:@"info" detail:[NSString stringWithFormat:@"app active start-state=%ld client=%d session-pid=%d",(long)_startState,_client!=nil,_sessionTerminal.sessionPid]];_surface.hidden=NO;self.directScanoutForceFull=YES;if(_viewerVisible)[_surface focusKeyboard];if(_client)[self drainFrameForClient:_client];if(_surface.metal)[_surface.metal setNeedsDisplay];if(_desktopMode&&!_client&&_sessionTerminal.sessionPid>0&&![NSFileManager.defaultManager fileExistsAtPath:[_sessionURL URLByAppendingPathComponent:@"stop"].path])[self connectDesktopViewer];if(_desktopMode&&_viewerVisible)[self handleViewportGeometryChange:@"foreground"];}
 - (void)enteredBackground{self.appInBackground=YES;}
 - (void)leavingBackground{self.appInBackground=NO;self.directScanoutForceFull=YES;[self checkViewerAfterReturn];}
 // iOS can tear down the loopback display socket while the app is suspended
@@ -3061,6 +3066,40 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     _surface.duoDivisionRect=converted;
     [_surface setNeedsLayout];
 }
+- (void)handleViewportGeometryChange:(NSString *)reason{
+    [self syncDuoLaptopActivation];
+    if(!_desktopMode)return;
+    [self applyDuoFoldGeometry];
+    CGSize vp=[self desktopTargetViewportSize];
+    if(vp.width<1||vp.height<1)return;
+    BOOL changed=fabs(vp.width-_lastObservedViewportSize.width)>1.0||fabs(vp.height-_lastObservedViewportSize.height)>1.0;
+    if(!changed){
+        if(_resolution.selectedSegmentIndex!=4||!_sessionURL||_sessionTerminal.sessionPid<=0)return;
+        if(!_surface.pixelWidth||!_surface.pixelHeight)return;
+        uint16_t tw=0,th=0;
+        [self computeFitWidth:&tw height:&th forSize:vp];
+        if(!lr_desktop_resize_needed(_surface.pixelWidth,_surface.pixelHeight,tw,th))return;
+        if(_resizeDebounceTimer)return;
+    }
+    CGSize prev=_lastObservedViewportSize;
+    _lastObservedViewportSize=vp;
+    [_surface setNeedsLayout];
+    self.directScanoutForceFull=YES;
+    CGSize win=self.view.window?self.view.window.bounds.size:self.view.bounds.size;
+    NSLog(@"[LinuxRunnerDisplay] viewport-change reason=%@ window=%.0fx%.0f prev=%.0fx%.0f next=%.0fx%.0f fb=%ux%u hingeOpen=%d duoFold=%d",
+          reason?:@"unknown", win.width, win.height, prev.width, prev.height, vp.width, vp.height,
+          _surface.pixelWidth, _surface.pixelHeight, _duoHingeOpen, _duoFoldActive);
+    [self scheduleDynamicDesktopResize];
+}
+- (void)duoContainerSizeDidChange:(CGSize)size{
+    if(!NSThread.isMainThread){
+        __weak typeof(self) weak=self;
+        dispatch_async(dispatch_get_main_queue(),^{[weak duoContainerSizeDidChange:size];});
+        return;
+    }
+    (void)size;
+    [self handleViewportGeometryChange:@"duo-container-size"];
+}
 - (BOOL)updateDuoFoldActive:(BOOL)active divisionRect:(CGRect)division hingeOpen:(BOOL)hingeOpen verticalEdge:(NSInteger)verticalEdge{
     if(!NSThread.isMainThread){
         __weak typeof(self) weak=self;
@@ -3070,46 +3109,39 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     BOOL changed=active!=_duoFoldActive||hingeOpen!=_duoHingeOpen||verticalEdge!=_duoVerticalEdge||!CGRectEqualToRect(division,_duoDivisionRect);
     if(!changed)return self.duoLaptopActive;
     BOOL foldToggled=active!=_duoFoldActive;
+    BOOL hingeToggled=hingeOpen!=_duoHingeOpen;
     BOOL divisionChanged=!CGRectEqualToRect(division,_duoDivisionRect);
     _duoFoldActive=active;_duoDivisionRect=division;_duoHingeOpen=hingeOpen;_duoVerticalEdge=verticalEdge;
     [self syncDuoLaptopActivation];
     if(self.isViewLoaded&&!CGRectIsEmpty(self.view.bounds))[self.view layoutIfNeeded];
     [self applyDuoFoldGeometry];
     if(self.isViewLoaded&&!CGRectIsEmpty(_surface.bounds))[_surface layoutIfNeeded];
-    if(foldToggled){
+    if(foldToggled||hingeToggled){
         // Non-destructive viewport adaptation: keep the running RFB/X11 session intact.
         [_surface fitViewport];
         self.directScanoutForceFull=YES;
         if(_client)[_client requestFullUpdate];
         [LRRuntimeBridge logCategory:@"DUO_FOLD" event:[NSString stringWithFormat:@"laptop-fold=%d laptop-active=%d hinge-open=%d vertical-edge=%ld division=%.0f,%.0f %.0fx%.0f",active,self.duoLaptopActive,hingeOpen,(long)verticalEdge,division.origin.x,division.origin.y,division.size.width,division.size.height]];
     }
-    if(foldToggled||divisionChanged)[self scheduleDynamicDesktopResize];
+    if(foldToggled||divisionChanged||hingeToggled)[self handleViewportGeometryChange:hingeToggled?@"duo-hinge":@"duo-fold"];
     return self.duoLaptopActive;
 }
 - (void)viewDidLayoutSubviews{
     [super viewDidLayoutSubviews];
-    [self syncDuoLaptopActivation];
-    if(_desktopMode){
-        [self applyDuoFoldGeometry];
-        CGSize vp=[self desktopTargetViewportSize];
-        if(vp.width>=1&&vp.height>=1&&
-           (fabs(vp.width-_lastObservedViewportSize.width)>1.0||fabs(vp.height-_lastObservedViewportSize.height)>1.0)){
-            _lastObservedViewportSize=vp;
-            [self scheduleDynamicDesktopResize];
-        }
-    }
+    [self handleViewportGeometryChange:@"layout"];
 }
 - (void)viewSafeAreaInsetsDidChange{
     [super viewSafeAreaInsetsDidChange];
-    [self syncDuoLaptopActivation];
-    if(_desktopMode){
-        [_surface setNeedsLayout];
-        CGSize vp=[self desktopTargetViewportSize];
-        if(vp.width>=1&&vp.height>=1&&
-           (fabs(vp.width-_lastObservedViewportSize.width)>1.0||fabs(vp.height-_lastObservedViewportSize.height)>1.0)){
-            _lastObservedViewportSize=vp;
-            [self scheduleDynamicDesktopResize];
-        }
+    if(_desktopMode)[_surface setNeedsLayout];
+    [self handleViewportGeometryChange:@"safe-area"];
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection{
+    [super traitCollectionDidChange:previousTraitCollection];
+    if(!previousTraitCollection||
+       previousTraitCollection.horizontalSizeClass!=self.traitCollection.horizontalSizeClass||
+       previousTraitCollection.verticalSizeClass!=self.traitCollection.verticalSizeClass||
+       fabs(previousTraitCollection.displayScale-self.traitCollection.displayScale)>0.01){
+        [self handleViewportGeometryChange:@"trait-change"];
     }
 }
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
@@ -3128,9 +3160,7 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
         } completion:^(id<UIViewControllerTransitionCoordinatorContext>c){
             (void)c;
             typeof(self) self=weak;if(!self)return;
-            [self syncDuoLaptopActivation];
-            [self applyDuoFoldGeometry];
-            [self scheduleDynamicDesktopResize];
+            [self handleViewportGeometryChange:@"transition"];
         }];
     }
 }

@@ -840,9 +840,13 @@ int lr_drm_scanout_copy(void *dst, size_t capacity, uint64_t serial, struct lr_s
         fb = &kms.fbs[kms.scanout - FB_BASE];   // closed but still displayed
     struct framebuffer copy = fb ? *fb : (struct framebuffer) {0};
     uint32_t scanout = kms.scanout;
+    uint32_t mode_w = kms.mode_valid ? kms.mode.hdisplay : 0;
+    uint32_t mode_h = kms.mode_valid ? kms.mode.vdisplay : 0;
     if (fb) atomic_fetch_add(&copy.buffer->refs, 1);
     unlock(&kms.lock);
     if (!fb) return _ENODEV;
+    if (mode_w && mode_w < copy.width) copy.width = mode_w;
+    if (mode_h && mode_h < copy.height) copy.height = mode_h;
     int result = 0;
     if (!copy.buffer->res_id || !copy.buffer->host_map) { result = _ENOTSUP; goto out; }
     if (current == serial || damaged_fb != scanout) goto out;   // nothing new for the displayed framebuffer
