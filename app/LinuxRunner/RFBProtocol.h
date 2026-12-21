@@ -5,14 +5,15 @@
 // Damage rectangles accumulate across skipped deliveries and texture slots.
 typedef struct { uint16_t x,y,width,height; } LRFrameDamage;
 static inline LRFrameDamage lr_damage_union(LRFrameDamage a,LRFrameDamage b) {
- if(!a.width||!a.height)return b;if(!b.width||!b.height)return a;
+ if(!a.width||!a.height)return b;
+ if(!b.width||!b.height)return a;
  unsigned x=a.x<b.x?a.x:b.x,y=a.y<b.y?a.y:b.y;
  unsigned r=a.x+a.width>b.x+b.width?a.x+a.width:b.x+b.width;
  unsigned d=a.y+a.height>b.y+b.height?a.y+a.height:b.y+b.height;
  return (LRFrameDamage){x,y,r-x,d-y};
 }
-#define LR_RFB_MAX_WIDTH 2560   // session.sh accepts up to 2560x1600 ("Fit Screen", external displays)
-#define LR_RFB_MAX_HEIGHT 1600
+#define LR_RFB_MAX_WIDTH 2880   // Native 3x Retina (iPhone Duo 2670x1878, iPad Pro, external displays)
+#define LR_RFB_MAX_HEIGHT 2880
 bool lr_rfb_dimensions(uint16_t width,uint16_t height,size_t *bytes);
 bool lr_rfb_rectangle(uint16_t fw,uint16_t fh,uint16_t x,uint16_t y,uint16_t w,uint16_t h,size_t *bytes);
 bool lr_rfb_apply_raw(uint8_t *frame,uint16_t fw,uint16_t fh,uint16_t x,uint16_t y,uint16_t w,uint16_t h,const uint8_t *source,size_t count);

@@ -369,9 +369,12 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void);
 @property BOOL duoHingeOpen;
 @property NSInteger duoVerticalEdge;
 @property(nonatomic) BOOL duoLaptopActive;
+@property(nonatomic) BOOL portraitDeckActive;
+@property CGRect portraitTopRegion;
 @property NSUInteger padClickGeneration;
 @property uint8_t padClickPendingButton;
 @property(nullable,copy) void (^relativeTouchpadChanged)(BOOL enabled);
+@property(nullable,copy) void (^keyboardVisibilityChanged)(BOOL visible);
 @property CGRect duoTopRegion;
 @property(nullable) UIView *duoKeyRow;
 @property(nullable) UIButton *duoKeyboardButton;
@@ -421,6 +424,7 @@ static id<LRCursorDisplay> LRExternalCursorDisplay(void);
 - (void)refreshExternalCursor;
 - (void)stroke:(uint32_t)symbol;
 - (void)toggleModifier:(UIKeyModifierFlags)flag;
+- (BOOL)portraitTouchpadEnabled;
 @end
 static const NSInteger LRDockFoldTag=7802;
 static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Power: not in the small landscape pill
@@ -520,8 +524,10 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
         if(!CGRectIsNull(hit)){CGFloat h=CGRectGetHeight(hit);nextHeight=h>1?h:0;}
     }
     if(_softwareKeyboardVisible==visible&&CGRectEqualToRect(_softwareKeyboardFrameInWindow,nextFrame)&&fabs(_softwareKeyboardHeight-nextHeight)<1)return;
+    BOOL visibilityChanged=(_softwareKeyboardVisible!=visible);
     _softwareKeyboardVisible=visible;_softwareKeyboardFrameInWindow=nextFrame;_softwareKeyboardHeight=nextHeight;[self setNeedsLayout];
     [UIView animateWithDuration:MAX(.15,duration) delay:0 options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction animations:^{[self layoutIfNeeded];} completion:nil];
+    if(visibilityChanged&&_keyboardVisibilityChanged)_keyboardVisibilityChanged(visible);
 }
 - (BOOL)portraitTouchpadEnabled{
     id v=[NSUserDefaults.standardUserDefaults objectForKey:@"LinuxRunnerDesktop.portraitTouchpad"];
@@ -539,7 +545,7 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
 }
 - (void)showTouchpadHelp{
     if(_relativeTouchpad)[self showHint:_touchpadHint];
-    else if(_portraitPadActive||(_duoLaptopActive&&!_portraitPad.hidden))[self showHint:_portraitPad.hint];
+    else if(_portraitPadActive||((_duoLaptopActive||_portraitDeckActive)&&!_portraitPad.hidden))[self showHint:_portraitPad.hint];
 }
 - (void)syncPadPointer{
     // Start from where the pointer is (a direct tap on the desktop may have moved it).
@@ -604,8 +610,8 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
 // Desktop-surface recognizers never see touches that start on the pad or on a control.
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch{
     if(g.view!=self)return YES;
-    if((_portraitPadActive||_duoLaptopActive)&&!_portraitPad.hidden&&[touch.view isDescendantOfView:_portraitPad])return NO;
-    if(_duoLaptopActive&&_duoKeyRow&&!_duoKeyRow.hidden&&[touch.view isDescendantOfView:_duoKeyRow])return NO;
+    if((_portraitPadActive||_portraitDeckActive||_duoLaptopActive)&&!_portraitPad.hidden&&[touch.view isDescendantOfView:_portraitPad])return NO;
+    if((_duoLaptopActive||_portraitDeckActive)&&_duoKeyRow&&!_duoKeyRow.hidden&&[touch.view isDescendantOfView:_duoKeyRow])return NO;
     // The control pill and its handle own their touches (menus included).
     if((_dock&&[touch.view isDescendantOfView:_dock])||(_dockHandle&&[touch.view isDescendantOfView:_dockHandle]))return NO;
     for(UIView *v=touch.view;v&&v!=self;v=v.superview)if([v isKindOfClass:UIControl.class])return NO;
@@ -689,6 +695,8 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
     BOOL pill=_dock&&_desktopControls;
     if(layoutDuo){
         _portraitPadActive=NO;
+        if(_portraitDeckActive){_portraitDeckActive=NO;if(self.isFirstResponder)[self reloadInputViews];}
+        _portraitTopRegion=CGRectZero;
         _duoTopRegion=CGRectMake(duo.top_region.x,duo.top_region.y,duo.top_region.w,duo.top_region.h);
         area=_duoTopRegion;
         _duoKeyRow.hidden=NO;
@@ -705,6 +713,8 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
         if(pill!=_dockShown){_dockShown=pill;if(_dockVisibilityChanged)_dockVisibilityChanged(pill);}
     } else if(_duoLaptopActive){
         _portraitPadActive=NO;
+        if(_portraitDeckActive){_portraitDeckActive=NO;if(self.isFirstResponder)[self reloadInputViews];}
+        _portraitTopRegion=CGRectZero;
         _duoTopRegion=CGRectZero;
         _duoKeyRow.hidden=YES;
         _portraitPad.hidden=YES;
@@ -713,67 +723,112 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
         if(pill!=_dockShown){_dockShown=pill;if(_dockVisibilityChanged)_dockVisibilityChanged(pill);}
     } else {
         _duoTopRegion=CGRectZero;
-        _duoKeyRow.hidden=YES;
-        // Portrait: same aspect-fit desktop, top-aligned; the pad fills the space beneath.
-        usePad=[self portraitTouchpadEnabled]&&lr_portrait_touchpad_layout(W,H,_pixelWidth,_pixelHeight,
-            true,_softwareKeyboardVisible,_relativeTouchpad,&desk,&pad);
-        if(usePad!=_portraitPadActive){
-            _portraitPadActive=usePad;
-            if(usePad){_portraitPad.hint.alpha=0;[self showHint:_portraitPad.hint];}
-        }
-        _portraitPad.hidden=!usePad;
-        // Portrait with touchpad: desktop top-aligned above dock and pad.
-        // Full-screen unfolded (landscape OR full-bleed portrait without pad):
-        // desktop fills the viewport edge-to-edge with a collapsible floating pill.
-        BOOL portrait=H>W;
-        const CGFloat pillH=50,gap=10;
-        if(portrait&&usePad&&!_relativeTouchpad){
-            CGFloat top=MAX(safe.top,8)+4;
-            CGFloat dh=(_pixelWidth&&_pixelHeight)?W*_pixelHeight/_pixelWidth:W*9/16;
-            dh=MIN(dh,(H-top)*0.55);
-            area=CGRectMake(0,top,W,dh);
-            CGFloat y=top+dh+gap;
-            if(pill){CGFloat pw=MIN(W-24,360);_dock.frame=CGRectMake((W-pw)/2,y,pw,pillH);y+=pillH+gap;}
-            CGFloat bottom=H-MAX(safe.bottom,8)-6;
-            _portraitPad.frame=CGRectMake(12,y,W-24,MAX(120,bottom-y));
-            [self bringSubviewToFront:_portraitPad];
-        } else if(pill&&_relativeTouchpad){
-            CGFloat pw=MIN(W-32,360);
-            _dock.frame=CGRectMake((W-pw)/2,H-MAX(safe.bottom,12)-pillH-6,pw,pillH);
-        } else if(pill){
-            if(_softwareKeyboardVisible&&_softwareKeyboardHeight>0&&!_relativeTouchpad)
+        BOOL windowPortrait=self.window?(self.window.bounds.size.height>self.window.bounds.size.width):(H>W);
+        lr_duo_laptop_layout pdeck;
+        BOOL layoutPortraitDeck=_desktopControls&&!_relativeTouchpad&&[self portraitTouchpadEnabled]&&
+            lr_portrait_deck_layout(W,H,safe.top,safe.bottom,safe.left,safe.right,_pixelWidth,_pixelHeight,
+                true,windowPortrait,_softwareKeyboardVisible,_softwareKeyboardHeight,_relativeTouchpad,&pdeck);
+        if(layoutPortraitDeck){
+            _portraitPadActive=NO;
+            if(!_portraitDeckActive){
+                _portraitDeckActive=YES;
+                _portraitPad.hint.alpha=0;[self showHint:_portraitPad.hint];
+                if(self.isFirstResponder)[self reloadInputViews];
+            }
+            // Stable portrait desktop viewport (with keyboard closed) drives X11/RFB resolution.
+            CGSize fullSize=self.window?self.window.bounds.size:self.bounds.size;
+            UIEdgeInsets fullSafe=self.window?self.window.safeAreaInsets:safe;
+            lr_duo_laptop_layout stableDeck;
+            if(lr_portrait_deck_layout(fullSize.width,fullSize.height,fullSafe.top,fullSafe.bottom,fullSafe.left,fullSafe.right,
+                _pixelWidth,_pixelHeight,true,windowPortrait,false,0.0,false,&stableDeck))
+                _portraitTopRegion=CGRectMake(stableDeck.top_region.x,stableDeck.top_region.y,stableDeck.top_region.w,stableDeck.top_region.h);
+            else
+                _portraitTopRegion=CGRectMake(pdeck.top_region.x,pdeck.top_region.y,pdeck.top_region.w,pdeck.top_region.h);
+            area=CGRectMake(pdeck.top_region.x,pdeck.top_region.y,pdeck.top_region.w,pdeck.top_region.h);
+            _duoKeyRow.hidden=NO;
+            _duoKeyRow.frame=CGRectMake(pdeck.key_row.x,pdeck.key_row.y,pdeck.key_row.w,pdeck.key_row.h);
+            [self bringSubviewToFront:_duoKeyRow];
+            BOOL showTrackpad=pdeck.trackpad.w>0&&pdeck.trackpad.h>0;
+            _portraitPad.hidden=!showTrackpad;
+            if(showTrackpad){
+                _portraitPad.frame=CGRectMake(pdeck.trackpad.x,pdeck.trackpad.y,pdeck.trackpad.w,pdeck.trackpad.h);
+                [self bringSubviewToFront:_portraitPad];
+            }
+            _dock.hidden=YES;
+            _dockHandle.hidden=YES;
+            if(pill!=_dockShown){_dockShown=pill;if(_dockVisibilityChanged)_dockVisibilityChanged(pill);}
+        } else {
+            if(_portraitDeckActive){_portraitDeckActive=NO;if(self.isFirstResponder)[self reloadInputViews];}
+            _portraitTopRegion=CGRectZero;
+            _duoKeyRow.hidden=YES;
+            usePad=[self portraitTouchpadEnabled]&&lr_portrait_touchpad_layout(W,H,_pixelWidth,_pixelHeight,
+                true,_softwareKeyboardVisible,_relativeTouchpad,&desk,&pad);
+            if(usePad!=_portraitPadActive){
+                _portraitPadActive=usePad;
+                if(usePad){_portraitPad.hint.alpha=0;[self showHint:_portraitPad.hint];}
+            }
+            _portraitPad.hidden=!usePad;
+            // Full-screen unfolded (landscape OR portrait with deck disabled):
+            // desktop fills the viewport edge-to-edge with a collapsible floating pill.
+            BOOL portrait=H>W;
+            const CGFloat pillH=50,gap=10;
+            if(portrait&&usePad&&!_relativeTouchpad){
+                CGFloat top=MAX(safe.top,8)+4;
+                CGFloat dh=(_pixelWidth&&_pixelHeight)?W*_pixelHeight/_pixelWidth:W*9/16;
+                dh=MIN(dh,(H-top)*0.55);
+                area=CGRectMake(0,top,W,dh);
+                CGFloat y=top+dh+gap;
+                if(pill){CGFloat pw=MIN(W-24,360);_dock.frame=CGRectMake((W-pw)/2,y,pw,pillH);y+=pillH+gap;}
+                CGFloat bottom=H-MAX(safe.bottom,8)-6;
+                _portraitPad.frame=CGRectMake(12,y,W-24,MAX(120,bottom-y));
+                [self bringSubviewToFront:_portraitPad];
+            } else if(pill&&_relativeTouchpad){
+                CGFloat pw=MIN(W-32,360);
+                _dock.frame=CGRectMake((W-pw)/2,H-MAX(safe.bottom,12)-pillH-6,pw,pillH);
+            } else if(pill){
+                if(_softwareKeyboardVisible&&_softwareKeyboardHeight>0&&!_relativeTouchpad)
+                    area=CGRectMake(0,0,W,MAX(100,H-_softwareKeyboardHeight));
+                // Floating collapsible pill at top: compact in landscape, full controls in unfolded portrait.
+                CGFloat pw=portrait?MIN(W-24,360):176,ph=portrait?44:42;
+                _dock.frame=CGRectMake((W-pw)/2,MAX(safe.top,6)+4,pw,ph);
+                _dockHandle.frame=CGRectMake((W-64)/2,MAX(safe.top,4),64,22);
+            } else if(_softwareKeyboardVisible&&_softwareKeyboardHeight>0&&!_relativeTouchpad){
                 area=CGRectMake(0,0,W,MAX(100,H-_softwareKeyboardHeight));
-            // Floating collapsible pill at top: compact in landscape, full controls in unfolded portrait.
-            CGFloat pw=portrait?MIN(W-24,360):176,ph=portrait?44:42;
-            _dock.frame=CGRectMake((W-pw)/2,MAX(safe.top,6)+4,pw,ph);
-            _dockHandle.frame=CGRectMake((W-64)/2,MAX(safe.top,4),64,22);
-        } else if(_softwareKeyboardVisible&&_softwareKeyboardHeight>0&&!_relativeTouchpad){
-            area=CGRectMake(0,0,W,MAX(100,H-_softwareKeyboardHeight));
+            }
+            BOOL floatingPill=pill&&!(portrait&&usePad)&&!_relativeTouchpad;
+            BOOL compactPill=floatingPill&&!portrait;
+            BOOL showDock=pill&&!(floatingPill&&_dockCollapsed);
+            _dock.hidden=!showDock;
+            _dockHandle.hidden=!(floatingPill&&_dockCollapsed);
+            [_dock viewWithTag:LRDockFoldTag].hidden=!floatingPill;
+            for(UIView *v in [_dock viewWithTag:LRDockFoldTag].superview.subviews)if(v.tag==LRDockPortraitOnlyTag)v.hidden=compactPill;
+            _dock.layer.cornerRadius=_dock.bounds.size.height/2;
+            if(showDock)[self bringSubviewToFront:_dock];
+            if(!_dockHandle.hidden)[self bringSubviewToFront:_dockHandle];
+            if(pill!=_dockShown){_dockShown=pill;if(_dockVisibilityChanged)_dockVisibilityChanged(pill);}
         }
-        BOOL floatingPill=pill&&!(portrait&&usePad)&&!_relativeTouchpad;
-        BOOL compactPill=floatingPill&&!portrait;
-        BOOL showDock=pill&&!(floatingPill&&_dockCollapsed);
-        _dock.hidden=!showDock;
-        _dockHandle.hidden=!(floatingPill&&_dockCollapsed);
-        [_dock viewWithTag:LRDockFoldTag].hidden=!floatingPill;
-        for(UIView *v in [_dock viewWithTag:LRDockFoldTag].superview.subviews)if(v.tag==LRDockPortraitOnlyTag)v.hidden=compactPill;
-        _dock.layer.cornerRadius=_dock.bounds.size.height/2;
-        if(showDock)[self bringSubviewToFront:_dock];
-        if(!_dockHandle.hidden)[self bringSubviewToFront:_dockHandle];
-        if(pill!=_dockShown){_dockShown=pill;if(_dockVisibilityChanged)_dockVisibilityChanged(pill);}
     }
     CGFloat fit=(_pixelWidth&&_pixelHeight)?MIN(area.size.width/_pixelWidth,area.size.height/_pixelHeight):1;
     CGSize size=CGSizeMake(_pixelWidth*fit*_zoom,_pixelHeight*fit*_zoom);
     CGFloat limitX=MAX(0,(size.width-area.size.width)/2),limitY=MAX(0,(size.height-area.size.height)/2);
     _viewportOffset=CGPointMake(MAX(-limitX,MIN(limitX,_viewportOffset.x)),MAX(-limitY,MIN(limitY,_viewportOffset.y)));
-    _image.frame=CGRectMake(area.origin.x+(area.size.width-size.width)/2+_viewportOffset.x,area.origin.y+(area.size.height-size.height)/2+_viewportOffset.y,size.width,size.height);
-    _metal.frame = _image.frame;
+    CGRect displayFrame=CGRectMake(area.origin.x+(area.size.width-size.width)/2+_viewportOffset.x,area.origin.y+(area.size.height-size.height)/2+_viewportOffset.y,size.width,size.height);
+    if(_zoom<=1.01){
+        CGFloat scale=(self.window.screen?:UIScreen.mainScreen).nativeScale;
+        if(scale<1.0)scale=1.0;
+        displayFrame.origin.x=round(displayFrame.origin.x*scale)/scale;
+        displayFrame.origin.y=round(displayFrame.origin.y*scale)/scale;
+        displayFrame.size.width=round(displayFrame.size.width*scale)/scale;
+        displayFrame.size.height=round(displayFrame.size.height*scale)/scale;
+    }
+    _image.frame=displayFrame;
+    _metal.frame=displayFrame;
     [self updateCursor];
     if(_keyboardButton){
         CGFloat k=40;
         // Hidden before the first frame (nothing to type into) and while the iOS
         // keyboard is open (its Linux-keys bar has its own hide key).
-        _keyboardButton.hidden=_duoLaptopActive||!_desktopControls||!_pixelWidth||!_pixelHeight||(_softwareKeyboardVisible&&!_relativeTouchpad)||_dockShown;   // the pill/deck has its own keyboard key
+        _keyboardButton.hidden=_duoLaptopActive||_portraitDeckActive||!_desktopControls||!_pixelWidth||!_pixelHeight||(_softwareKeyboardVisible&&!_relativeTouchpad)||_dockShown;   // the pill/deck has its own keyboard key
         if(usePad)_keyboardButton.frame=CGRectMake(pad.x+pad.w-k,pad.y-k-8,k,k);
         else if(_relativeTouchpad)_keyboardButton.frame=CGRectMake(self.bounds.size.width-MAX(16,safe.right+16)-k,self.bounds.size.height-MAX(16,safe.bottom+8)-k,k,k);
         else _keyboardButton.frame=CGRectMake(self.bounds.size.width-MAX(8,safe.right+8)-k-40,MAX(4,safe.top+4),k,k);
@@ -785,12 +840,17 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
 }
 - (void)presentPixels:(NSData *)pixels width:(uint16_t)width height:(uint16_t)height damage:(LRFrameDamage)damage {
     if (!width || !height || pixels.length != (NSUInteger)width * height * 4) return;
-    BOOL resized = _pixelWidth != width || _pixelHeight != height;
+    uint16_t prevW = _pixelWidth, prevH = _pixelHeight;
+    BOOL resized = prevW != width || prevH != height;
     _latestPixels = pixels; _pixelWidth = width; _pixelHeight = height;
     // X servers start with the pointer in the screen centre. After a live resize
     // clamp the pointer into the new framebuffer bounds so direct touch and
     // relative trackpad motion stay accurate immediately.
     if(resized){
+        NSLog(@"[LinuxRunnerDisplay] framebuffer-changed before=%ux%u after=%ux%u metal=%d drawable=%.0fx%.0f scale=%.2f",
+              prevW, prevH, width, height, _metal != nil,
+              _metal ? _metal.drawableSize.width : 0, _metal ? _metal.drawableSize.height : 0,
+              _metal ? _metal.contentScaleFactor : self.contentScaleFactor);
         if(!_pointerEverSent){_pointerX=width/2;_pointerY=height/2;_mouseX=_pointerX;_mouseY=_pointerY;}
         else{
             if(_pointerX>=width)_pointerX=width-1;
@@ -850,7 +910,7 @@ static const NSInteger LRDockPortraitOnlyTag=7803;   // DeX, Settings, More, Pow
 }
 
 - (BOOL)canBecomeFirstResponder{return YES;}
-- (UIView *)inputAccessoryView{return (_softwareKeyboardRequested&&!_duoLaptopActive)?_keyAccessory:nil;}
+- (UIView *)inputAccessoryView{return (_softwareKeyboardRequested&&!_duoLaptopActive&&!_portraitDeckActive)?_keyAccessory:nil;}
 - (UIView *)inputView{
     // Keep the guest in the hardware-keyboard responder chain without opening
     // the software keyboard over the desktop. The Keyboard button opts in.
@@ -1587,6 +1647,7 @@ static NSString *DesktopDegradedNotice(NSString *state);
     _surface=[LRFramebufferView new];[_stack addArrangedSubview:_surface];[_surface.heightAnchor constraintGreaterThanOrEqualToConstant:100].active=YES;
     __weak typeof(self) weakDuo=self;
     _surface.relativeTouchpadChanged=^(BOOL enabled){(void)enabled;[weakDuo syncDuoLaptopActivation];};
+    _surface.keyboardVisibilityChanged=^(BOOL visible){if(!visible)[weakDuo scheduleDynamicDesktopResize];};
     _modifierButtons=[NSMutableArray new];
     UIStackView *toolbar=[UIStackView new];_inputToolbar=toolbar;toolbar.spacing=4;toolbar.distribution=UIStackViewDistributionFillEqually;
     UIStackView *arrows=[UIStackView new];arrows.spacing=4;arrows.distribution=UIStackViewDistributionFillEqually;
@@ -2174,9 +2235,14 @@ static NSString *LRSessionGraphicsMode(void){
     [self cancelPendingDynamicResize];
     [self resetLastRequestedResize];
     _resizeRequestSeq=0;
-    NSString *geometry=_desktopMode&&_resolution.selectedSegmentIndex==4?[self fitScreenGeometry]:@[@"640x480",@"800x600",@"1024x768",@"960x540"][_resolution.selectedSegmentIndex];
+    CGSize startViewport=[self desktopTargetViewportSize];
+    CGFloat startScale=[self fitTargetNativeScale];
+    NSString *geometry=_desktopMode&&_resolution.selectedSegmentIndex==4?[self fitScreenGeometryForSize:startViewport]:@[@"640x480",@"800x600",@"1024x768",@"960x540"][_resolution.selectedSegmentIndex];
     unsigned gw=0,gh=0;if(sscanf(geometry.UTF8String,"%ux%u",&gw,&gh)==2)[LRRuntimeBridge setDesktopDisplayWidth:gw height:gh];   // KMS compositors use exactly this size
-    NSInteger hidpiScale=[LRRuntimeBridge resolvedDesktopHiDPIScaleForNativeScale:[self fitTargetNativeScale] width:gw height:gh];
+    NSInteger hidpiScale=[LRRuntimeBridge resolvedDesktopHiDPIScaleForNativeScale:startScale width:gw height:gh];
+    NSLog(@"[LinuxRunnerDisplay] start viewport=%.1fx%.1f nativeScale=%.2f target=%ux%u hidpi=%ldx metal=%d hw=%d resIdx=%ld",
+          startViewport.width, startViewport.height, startScale, gw, gh, (long)hidpiScale,
+          _surface.metal != nil, [self fitHardwareAccelerated], (long)_resolution.selectedSegmentIndex);
     [LRRuntimeBridge logCategory:@"GUI_SESSION" event:[NSString stringWithFormat:@"root=%@ distribution=%@ geometry=%@ hidpi=%ldx mode=%@ GLX=%@ (server capability; application renderer is independent)",LRRuntimeBridge.activeRootName,LRRuntimeBridge.activeEnvironmentIsSteamOS?@"steamos":[LRRuntimeBridge activeEnvironmentIsDebian]?@"debian":[LRRuntimeBridge activeEnvironmentIsArch]?@"archarm":[LRRuntimeBridge activeEnvironmentIsFedora]?@"fedora":@"alpine",geometry,(long)hidpiScale,mode,glxMode]];
     _sessionGuestUser=[LRRuntimeBridge.defaultLinuxUser copy];
     NSString *desktopKey=[@"LinuxRunnerDesktop.environment." stringByAppendingString:LRRuntimeBridge.activeRootName];
@@ -2274,10 +2340,10 @@ static NSString *DesktopDegradedNotice(NSString *state){
         return ext.bounds.size;
     }
     if(_surface)[_surface layoutIfNeeded];
+    UIWindow *window=self.view.window;
     if(_duoLaptopActive){
         if(_surface.duoTopRegion.size.width>=1&&_surface.duoTopRegion.size.height>=1)
             return _surface.duoTopRegion.size;
-        UIWindow *window=self.view.window;
         CGRect bounds=window?window.bounds:self.view.bounds;
         UIEdgeInsets safe=window?window.safeAreaInsets:self.view.safeAreaInsets;
         CGRect divisionRect=window?[self.view convertRect:_duoDivisionRect toView:window]:_duoDivisionRect;
@@ -2288,6 +2354,20 @@ static NSString *DesktopDegradedNotice(NSString *state){
             _surface.pixelWidth,_surface.pixelHeight,
             division,_surface.softwareKeyboardVisible,&duo))
             return CGSizeMake(duo.top_region.w,duo.top_region.h);
+    }
+    if(_desktopMode&&!_surface.relativeTouchpad&&[_surface portraitTouchpadEnabled]){
+        CGRect full=window?window.bounds:(_surface.bounds.size.width>=1&&_surface.bounds.size.height>=1?_surface.bounds:self.view.bounds);
+        if(full.size.height>full.size.width){
+            if(_surface.portraitTopRegion.size.width>=1&&_surface.portraitTopRegion.size.height>=1)
+                return _surface.portraitTopRegion.size;
+            UIEdgeInsets safe=window?window.safeAreaInsets:self.view.safeAreaInsets;
+            lr_duo_laptop_layout pdeck;
+            if(lr_portrait_deck_layout(full.size.width,full.size.height,
+                safe.top,safe.bottom,safe.left,safe.right,
+                _surface.pixelWidth,_surface.pixelHeight,
+                true,true,false,0.0,false,&pdeck))
+                return CGSizeMake(pdeck.top_region.w,pdeck.top_region.h);
+        }
     }
     CGSize s=_surface.bounds.size;
     if(s.width<1||s.height<1)s=self.view.bounds.size;
@@ -2362,7 +2442,10 @@ static const CFTimeInterval LRResizeRequestExpirySeconds=2.5;
         return;
     }
     self.directScanoutForceFull=YES;
-    [LRRuntimeBridge logCategory:@"GUI_RESIZE" event:[NSString stringWithFormat:@"requested=%ux%u current=%ux%u viewport=%.0fx%.0f duo=%d",targetW,targetH,curW,curH,viewport.width,viewport.height,_duoLaptopActive]];
+    NSLog(@"[LinuxRunnerResize] request before=%ux%u target=%ux%u viewport=%.1fx%.1f scale=%.2f duo=%d portraitDeck=%d",
+          curW, curH, targetW, targetH, viewport.width, viewport.height, [self fitTargetNativeScale],
+          _duoLaptopActive, _surface.portraitDeckActive);
+    [LRRuntimeBridge logCategory:@"GUI_RESIZE" event:[NSString stringWithFormat:@"requested=%ux%u current=%ux%u viewport=%.0fx%.0f duo=%d portraitDeck=%d",targetW,targetH,curW,curH,viewport.width,viewport.height,_duoLaptopActive,_surface.portraitDeckActive]];
 }
 // iPad / hardware keyboard: app actions on Control-Option-Command, a combination
 // Linux desktops do not use, so every other key (Command is Super) still
@@ -2994,6 +3077,15 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
 - (void)viewSafeAreaInsetsDidChange{
     [super viewSafeAreaInsetsDidChange];
     [self syncDuoLaptopActivation];
+    if(_desktopMode){
+        [_surface setNeedsLayout];
+        CGSize vp=[self desktopTargetViewportSize];
+        if(vp.width>=1&&vp.height>=1&&
+           (fabs(vp.width-_lastObservedViewportSize.width)>1.0||fabs(vp.height-_lastObservedViewportSize.height)>1.0)){
+            _lastObservedViewportSize=vp;
+            [self scheduleDynamicDesktopResize];
+        }
+    }
 }
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
     [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
@@ -3035,9 +3127,9 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     state[@"screenMaximumRefresh"]=screen?@(screen.maximumFramesPerSecond):@0;
     NSMutableSet *modes=[NSMutableSet new];for(UIScreenMode *mode in screen.availableModes)[modes addObject:[NSString stringWithFormat:@"%.0f × %.0f",mode.size.width,mode.size.height]];
     state[@"screenModes"]=[[modes allObjects] sortedArrayUsingSelector:@selector(compare:)];
-    NSString *displayBackend=LRDiagnosticTailString(LRReadDiagnosticTail([_sessionURL URLByAppendingPathComponent:@"display-backend"],64));
-    BOOL acceleratedDisplay=[[displayBackend stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqual:@"xorg-virgl"];
-    state[@"displayServer"]=[state[@"alive"] boolValue]?(acceleratedDisplay?@"X11 / Xorg (virgl)":@"X11 / Xvfb"):@"No running display";
+    NSString *displayBackend=[LRDiagnosticTailString(LRReadDiagnosticTail([_sessionURL URLByAppendingPathComponent:@"display-backend"],64)) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *xServerName=[displayBackend isEqual:@"xorg-virgl"]?@"X11 / Xorg (virgl)":[displayBackend isEqual:@"xorg-kms"]?@"X11 / Xorg (KMS)":@"X11 / Xvfb";
+    state[@"displayServer"]=[state[@"alive"] boolValue]?xServerName:@"No running display";
     NSString *readiness=LRDiagnosticTailString(LRReadDiagnosticTail([_sessionURL URLByAppendingPathComponent:@"desktop-state"],8192));
     NSString *environment=@"Not reported";
     for(NSString *line in [readiness componentsSeparatedByString:@"\n"])if([line hasPrefix:@"environment="])environment=[line substringFromIndex:12];
@@ -3106,6 +3198,7 @@ static UIButton *LRSquareButton(NSString *symbol,NSString *label,UIColor *tint){
     }
     [menu addAction:[UIAlertAction actionWithTitle:@"Task Manager" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){UIViewController *tasks=[LinuxRunnerShell makeTaskManagerController];tasks.modalPresentationStyle=UIModalPresentationPageSheet;[self presentViewController:tasks animated:YES completion:nil];}]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Desktop Settings…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){UIViewController *settings=[LinuxRunnerShell makeDesktopSettingsWithController:self];settings.modalPresentationStyle=UIModalPresentationPageSheet;[self presentViewController:settings animated:YES completion:nil];}]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Return to Home" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){[self done];}]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     return menu;
 }

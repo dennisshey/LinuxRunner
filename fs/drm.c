@@ -407,7 +407,7 @@ static void kms_init(void) {
 }
 // The app sets each desktop session's size before the compositor starts.
 void drm_set_display_size(unsigned width, unsigned height) {
-    if (width < 320 || height < 240 || width > 4096 || height > 4096) return;
+    if (width < 240 || height < 240 || (width < 320 && height < 320) || width > 4096 || height > 4096) return;
     pthread_once(&kms_once, kms_init);
     lock(&kms.lock);
     kms_set_modes(width, height);

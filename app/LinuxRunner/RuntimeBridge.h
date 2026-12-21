@@ -91,10 +91,12 @@ void LRSetDatalessMaterialization(void);
 + (BOOL)debuggerAttached;
 + (void)setDesktopDisplayWidth:(NSUInteger)width height:(NSUInteger)height;   // KMS preferred mode for the next desktop
 + (NSInteger)desktopResolutionIndex;
++ (void)setDesktopResolutionIndex:(NSInteger)index;
 + (NSInteger)desktopHiDPIMode;               // 0 = Auto (Retina), 1 = 1x, 2 = 2x
 + (void)setDesktopHiDPIMode:(NSInteger)mode;
 + (NSInteger)resolvedDesktopHiDPIScaleForNativeScale:(CGFloat)nativeScale width:(NSUInteger)width height:(NSUInteger)height;
 + (BOOL)desktopMetalPresentationEnabled;
++ (void)setDesktopMetalPresentationEnabled:(BOOL)enabled;
 + (NSString *)gpuMode;                     // automatic, metal, software
 + (void)setGPUMode:(NSString *)mode;
 + (NSDictionary *)gpuStatus;                 // mode, active renderer, detail

@@ -2440,8 +2440,8 @@ private struct DesktopPreferencesView: View {
     @State private var resolution = 4
     @State private var hidpiMode = 0
     @AppStorage("LinuxRunnerDesktop.autoFullscreen") private var autoFullscreen = true
-    @State private var metalPresentation = false
-    private var key: String { "LinuxRunnerDesktop.resolution." + LRRuntimeBridge.activeRootName() }
+    @State private var metalPresentation = true
+    @State private var loaded = false
     var body: some View { Form {
         Section("Next Desktop Start") {
             Picker("Resolution", selection: $resolution) { Text("640 × 480").tag(0); Text("800 × 600").tag(1); Text("1024 × 768").tag(2); Text("960 × 540 · Wide").tag(3); Text("Fit Screen (Retina)").tag(4) }
@@ -2454,11 +2454,23 @@ private struct DesktopPreferencesView: View {
             Text("Desktop Settings provides Fit, Actual Size and Full Screen. Use the restore button to bring controls back.")
         }
         Section("Framebuffer Presentation") {
-            Toggle("Metal Presentation · Experimental", isOn: $metalPresentation)
-            Text("Applies when reopening the viewer. Presents received display updates through Metal, with Core Graphics fallback. Enabled by default for SteamOS on iPad when the Linux Metal GPU is active. The Linux GPU and execution engine are selected separately in Settings › Graphics.").font(.caption)
+            Toggle("Metal Presentation", isOn: $metalPresentation)
+            Text("Applies when reopening the viewer. Presents received display updates through Metal at native Retina scale, with Core Graphics fallback. The Linux GPU and execution engine are selected separately in Settings › Graphics.").font(.caption)
         }
         Section("Execution") { Text("ARM64 interpreter; JIT is not required. The renderer for Linux applications is chosen in Settings › Graphics.").font(.caption) }
-    }.navigationTitle("Display & Gestures").onAppear { resolution = LRRuntimeBridge.desktopResolutionIndex(); hidpiMode = LRRuntimeBridge.desktopHiDPIMode(); metalPresentation = LRRuntimeBridge.desktopMetalPresentationEnabled() }.onChange(of: resolution) { UserDefaults.standard.set($0, forKey: key) }.onChange(of: hidpiMode) { LRRuntimeBridge.setDesktopHiDPIMode($0) }.onChange(of: metalPresentation) { UserDefaults.standard.set($0, forKey: "LinuxRunnerDesktop.metalPresentation") } }
+    }.navigationTitle("Display & Gestures").onAppear {
+        loaded = false
+        resolution = LRRuntimeBridge.desktopResolutionIndex()
+        hidpiMode = LRRuntimeBridge.desktopHiDPIMode()
+        metalPresentation = LRRuntimeBridge.desktopMetalPresentationEnabled()
+        DispatchQueue.main.async { loaded = true }
+    }.onChange(of: resolution) {
+        if loaded { LRRuntimeBridge.setDesktopResolutionIndex($0) }
+    }.onChange(of: hidpiMode) {
+        if loaded { LRRuntimeBridge.setDesktopHiDPIMode($0) }
+    }.onChange(of: metalPresentation) {
+        if loaded { LRRuntimeBridge.setDesktopMetalPresentationEnabled($0) }
+    } }
 }
 /// Graphics renderer for Linux applications, plus live evidence of what actually ran on the GPU.
 // Folders the user picks in Files (iPhone, iCloud Drive, other providers or an

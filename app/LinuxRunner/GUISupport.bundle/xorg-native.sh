@@ -19,3 +19,8 @@ lr_native_xorg_requested() {
     command -v timeout >/dev/null 2>&1 || return 1
     command -v glxinfo >/dev/null 2>&1
 }
+lr_software_xorg_eligible() {
+    [ "$1" = desktop ] || return 1
+    case "$2" in linuxrunner|i3|xfce|lxqt|gnome|mate|cinnamon|budgie|cosmic) ;; *) return 1;; esac
+    lr_xorg_binary >/dev/null
+}

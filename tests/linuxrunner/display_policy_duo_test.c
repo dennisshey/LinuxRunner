@@ -8,18 +8,18 @@
 static void test_retina_fit_geometry(void) {
     uint16_t w = 0, h = 0;
 
-    // Hardware-accelerated / Metal cap (2560x1600), native physical pixels.
+    // Hardware-accelerated / Metal cap (2880x2880), native physical pixels.
     lr_desktop_geometry_scaled(393.0, 852.0, 3.0, true, &w, &h);
     assert(w == 2552 && h == 1176 && w % 8 == 0 && h % 8 == 0);
 
     lr_desktop_geometry_scaled(1366.0, 1024.0, 2.0, true, &w, &h);
-    assert(w == 2128 && h == 1600 && w <= LR_FIT_HW_MAX_WIDTH && h <= LR_FIT_HW_MAX_HEIGHT);
+    assert(w == 2728 && h == 2048 && w <= LR_FIT_HW_MAX_WIDTH && h <= LR_FIT_HW_MAX_HEIGHT);
 
     lr_desktop_geometry_scaled(1920.0, 1080.0, 1.0, true, &w, &h);
     assert(w == 1920 && h == 1080);
 
     lr_desktop_geometry_scaled(3840.0, 2160.0, 1.0, true, &w, &h);
-    assert(w == 2560 && h == 1440);
+    assert(w == 2880 && h == 1616);
 
     // Explicit Duo top-half target viewport (840x430 pt @ 3x).
     lr_desktop_geometry_scaled(840.0, 430.0, 3.0, true, &w, &h);
@@ -105,8 +105,12 @@ static void test_resolution_and_hidpi_defaults(void) {
     }
     assert(lr_desktop_resolution(9, false, true) == 4);
 
-    // Guest HiDPI scaling: Auto derives from nativeScale and geometry; 1x/2x override.
+    // Guest HiDPI scaling: Auto derives from nativeScale and orientation-independent
+    // geometry; 1x/2x override.
     assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, 2520, 1288) == 2);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, 2670, 1878) == 2);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, 1878, 1398) == 2);
+    assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, 1176, 1320) == 2); // portrait Retina iPhone
     assert(lr_hidpi_scale(LR_HIDPI_AUTO, 2.0, 1600, 896) == 2);
     assert(lr_hidpi_scale(LR_HIDPI_AUTO, 1.0, 1920, 1080) == 1);
     assert(lr_hidpi_scale(LR_HIDPI_AUTO, 3.0, 960, 540) == 1);
@@ -266,12 +270,16 @@ static void test_duo_laptop_layout(void) {
 static void test_viewport_dynamic_resolution(void) {
     uint16_t w = 0, h = 0;
 
-    // 1) Unfolded landscape viewports: match wide aspect ratio, no 4:3 pillarboxing.
+    // 1) Unfolded landscape & portrait viewports: exact 1:1 native 3x pixels within 2880x2880.
     struct { double vw, vh, scale; bool hw; } cases[] = {
         // Unfolded wide phone landscape @ 3x (HW)
         {852.0, 393.0, 3.0, true},
         {932.0, 430.0, 3.0, true},
-        // Unfolded Duo / tablet landscape (HW & SW)
+        // Physical iPhone Duo unfolded landscape & portrait @ 3x (626x890 pt = 1878x2670 px)
+        {890.0, 626.0, 3.0, true},
+        {626.0, 890.0, 3.0, true},
+        {626.0, 466.0, 3.0, true}, // portrait unfolded above deck
+        // Unfolded tablet landscape (HW & SW)
         {1000.0, 750.0, 3.0, true},
         {1366.0, 1024.0, 2.0, true},
         {1000.0, 750.0, 3.0, false},
@@ -293,9 +301,11 @@ static void test_viewport_dynamic_resolution(void) {
         lr_desktop_viewport_geometry(cases[i].vw, cases[i].vh, cases[i].scale, cases[i].hw, &w, &h);
         uint16_t max_w = cases[i].hw ? LR_FIT_HW_MAX_WIDTH : LR_FIT_SW_MAX_WIDTH;
         uint16_t max_h = cases[i].hw ? LR_FIT_HW_MAX_HEIGHT : LR_FIT_SW_MAX_HEIGHT;
-        assert(w >= LR_FIT_MIN_WIDTH && w <= max_w);
-        assert(h >= LR_FIT_MIN_HEIGHT && h <= max_h);
-        assert(w % 8 == 0 && h % 8 == 0);
+        uint16_t min_w = cases[i].vw < cases[i].vh ? LR_FIT_MIN_HEIGHT : LR_FIT_MIN_WIDTH;
+        uint16_t min_h = cases[i].vw < cases[i].vh ? LR_FIT_MIN_WIDTH : LR_FIT_MIN_HEIGHT;
+        assert(w >= min_w && w <= max_w);
+        assert(h >= min_h && h <= max_h);
+        assert(w % 2 == 0 && h % 2 == 0);
         // Orientation must match viewport.
         if (cases[i].vw > cases[i].vh) assert(w > h);
         else if (cases[i].vh > cases[i].vw) assert(h > w);
@@ -305,14 +315,18 @@ static void test_viewport_dynamic_resolution(void) {
         assert(fabs(out_aspect - vp_aspect) / vp_aspect < 0.02);
     }
 
+    // Physical iPhone Duo (626x890 pt @ 3x = 1878x2670 px): exact 1:1 native pixels!
+    lr_desktop_viewport_geometry(890.0, 626.0, 3.0, true, &w, &h);
+    assert(w == 2670 && h == 1878);
+    lr_desktop_viewport_geometry(626.0, 890.0, 3.0, true, &w, &h);
+    assert(w == 1878 && h == 2670);
+    lr_desktop_viewport_geometry(626.0, 466.0, 3.0, true, &w, &h);
+    assert(w == 1878 && h == 1398);
+
     // Specific Duo half-folded top pane check (~2.05:1 must not collapse to 4:3).
     lr_desktop_viewport_geometry(840.0, 410.0, 3.0, true, &w, &h);
-    assert(w == 2520 && h == 1232);
+    assert(w == 2520 && h == 1230);
     assert((double)w / (double)h > 1.9);
-
-    // Unfolded portrait Duo check (840x900 @ 3x -> 1496x1600, fits 2560x1600).
-    lr_desktop_viewport_geometry(840.0, 900.0, 3.0, true, &w, &h);
-    assert(w == 1496 && h == 1600);
 
     // Minimum clamping (orientation-preserving: 320x240 landscape, 240x320 portrait),
     // extreme overflow, and invalid inputs.
@@ -325,13 +339,69 @@ static void test_viewport_dynamic_resolution(void) {
     lr_desktop_viewport_geometry(200.0, 300.0, 1.0, true, &w, &h);
     assert(w == 240 && h == 320);
     lr_desktop_viewport_geometry(1.0, 1e308, 3.0, true, &w, &h);
-    assert(w == 240 && h == 1600);
+    assert(w == 240 && h == 2880);
     lr_desktop_viewport_geometry(1e308, 1.0, 3.0, true, &w, &h);
-    assert(w == 2560 && h == 240);
+    assert(w == 2880 && h == 240);
     lr_desktop_viewport_geometry(0.0, 400.0, 3.0, true, &w, &h);
     assert(w == 960 && h == 540);
     lr_desktop_viewport_geometry(NAN, 400.0, 2.0, true, &w, &h);
     assert(w == 960 && h == 540);
+}
+
+static void test_portrait_unfolded_deck_layout(void) {
+    lr_duo_laptop_layout layout;
+
+    // Physical iPhone Duo portrait unfolded: 626x890 pt, safe_top=59, safe_bottom=34.
+    assert(lr_portrait_deck_layout(626.0, 890.0, 59.0, 34.0, 0.0, 0.0,
+                                   1878, 1398, true, true, false, 0.0, false, &layout));
+    // Desktop sits cleanly on top; key row + trackpad deck sit below with no overlap.
+    assert(layout.top_region.x == 0.0 && layout.top_region.y == 59.0);
+    assert(layout.top_region.w == 626.0 && layout.top_region.h >= 400.0);
+    assert(layout.key_row.h == LR_DUO_KEY_ROW_HEIGHT);
+    assert(layout.key_row.y >= layout.top_region.y + layout.top_region.h + LR_DUO_DECK_GAP - 1e-9);
+    assert(layout.trackpad.w > 500.0 && layout.trackpad.h >= LR_PORTRAIT_PAD_MIN_HEIGHT);
+    assert(layout.trackpad.y >= layout.key_row.y + layout.key_row.h + LR_DUO_DECK_GAP - 1e-9);
+    assert(layout.trackpad.y + layout.trackpad.h <= 890.0 - 34.0 + 1e-9);
+    assert(layout.desktop.y + layout.desktop.h <= layout.key_row.y - LR_DUO_DECK_GAP + 1e-9);
+
+    // Compute exact native 3x resolution for top_region above the deck -> crisp 1:1.
+    uint16_t tw = 0, th = 0;
+    lr_desktop_viewport_geometry(layout.top_region.w, layout.top_region.h, 3.0, true, &tw, &th);
+    assert(tw == 1878 && th > 1300 && th <= 1600 && tw % 2 == 0 && th % 2 == 0);
+
+    // Software keyboard open in portrait unfolded (full-height container + 340pt keyboard overlap):
+    // Trackpad hides; key row stays cleanly above keyboard; desktop stays above key row with zero overlap.
+    lr_duo_laptop_layout kb_full;
+    assert(lr_portrait_deck_layout(626.0, 890.0, 59.0, 34.0, 0.0, 0.0,
+                                   tw, th, true, true, true, 340.0, false, &kb_full));
+    assert(kb_full.trackpad.w == 0.0 && kb_full.trackpad.h == 0.0);
+    assert(kb_full.key_row.h == LR_DUO_KEY_ROW_HEIGHT);
+    assert(kb_full.key_row.y + kb_full.key_row.h <= 890.0 - 340.0 + 1e-9);
+    assert(kb_full.top_region.y + kb_full.top_region.h <= kb_full.key_row.y - LR_DUO_DECK_GAP + 1e-9);
+
+    // Software keyboard open when SwiftUI shrinks container height below width (626x550 < width!):
+    // Passing window-based portrait=true keeps deck active and non-overlapping.
+    lr_duo_laptop_layout kb_shrunk;
+    assert(lr_portrait_deck_layout(626.0, 550.0, 59.0, 0.0, 0.0, 0.0,
+                                   tw, th, true, true, true, 0.0, false, &kb_shrunk));
+    assert(kb_shrunk.trackpad.w == 0.0 && kb_shrunk.trackpad.h == 0.0);
+    assert(kb_shrunk.key_row.h == LR_DUO_KEY_ROW_HEIGHT);
+    assert(kb_shrunk.key_row.y + kb_shrunk.key_row.h <= 550.0 - LR_PORTRAIT_PAD_MARGIN + 1e-9);
+    assert(kb_shrunk.top_region.y + kb_shrunk.top_region.h <= kb_shrunk.key_row.y - LR_DUO_DECK_GAP + 1e-9);
+
+    // Standard iPhone portrait (393x852 pt): works cleanly too.
+    lr_duo_laptop_layout iphone;
+    assert(lr_portrait_deck_layout(393.0, 852.0, 59.0, 34.0, 0.0, 0.0,
+                                   0, 0, true, true, false, 0.0, false, &iphone));
+    assert(iphone.top_region.h >= 380.0 && iphone.trackpad.h >= LR_PORTRAIT_PAD_MIN_HEIGHT);
+
+    // Landscape unfolded (portrait=false), disabled, or DeX relative mode -> returns false (deck hidden).
+    assert(!lr_portrait_deck_layout(890.0, 626.0, 0.0, 21.0, 59.0, 59.0,
+                                    2670, 1878, true, false, false, 0.0, false, &layout));
+    assert(!lr_portrait_deck_layout(626.0, 890.0, 59.0, 34.0, 0.0, 0.0,
+                                    1878, 1398, false, true, false, 0.0, false, &layout));
+    assert(!lr_portrait_deck_layout(626.0, 890.0, 59.0, 34.0, 0.0, 0.0,
+                                    1878, 1398, true, true, false, 0.0, true, &layout));
 }
 
 static void test_dynamic_resize_policy(void) {
@@ -340,15 +410,17 @@ static void test_dynamic_resize_policy(void) {
     assert(!lr_desktop_resize_needed(2520, 1232, 2528, 1232));
     assert(!lr_desktop_resize_needed(2520, 1232, 2520, 1224));
 
-    // Fold / unfold / rotation transitions trigger resize.
+    // Fold / unfold / rotation transitions trigger resize (including physical Duo portrait <-> landscape).
+    assert(lr_desktop_resize_needed(1878, 1398, 2670, 1878));
+    assert(lr_desktop_resize_needed(2670, 1878, 1878, 1398));
     assert(lr_desktop_resize_needed(1496, 1600, 2520, 1232));
     assert(lr_desktop_resize_needed(2520, 1232, 1496, 1600));
     assert(lr_desktop_resize_needed(2552, 1176, 736, 1600));
     assert(lr_desktop_resize_needed(0, 0, 2520, 1232));
 
     // Invalid or odd target dimensions rejected.
-    assert(!lr_desktop_resize_needed(960, 540, 2568, 1200));
-    assert(!lr_desktop_resize_needed(960, 540, 1200, 1608));
+    assert(!lr_desktop_resize_needed(960, 540, 2882, 1200));
+    assert(!lr_desktop_resize_needed(960, 540, 1200, 2882));
     assert(lr_desktop_resize_needed(960, 540, 240, 320));
     assert(!lr_desktop_resize_needed(960, 540, 300, 240));
     assert(!lr_desktop_resize_needed(960, 540, 240, 300));
@@ -403,11 +475,12 @@ static void test_trackpad_scroll_and_tap_drag(void) {
 int main(void) {
     test_retina_fit_geometry();
     test_viewport_dynamic_resolution();
+    test_portrait_unfolded_deck_layout();
     test_dynamic_resize_policy();
     test_trackpad_scroll_and_tap_drag();
     test_resolution_and_hidpi_defaults();
     test_duo_fold_detection();
     test_duo_laptop_layout();
-    puts("DISPLAY_POLICY_DUO_PASS retina-fit, viewport-fit, dynamic-resize, trackpad-scroll, default-res, hidpi, duo-fold, duo-layout");
+    puts("DISPLAY_POLICY_DUO_PASS retina-fit, viewport-fit, portrait-deck, dynamic-resize, trackpad-scroll, default-res, hidpi, duo-fold, duo-layout");
     return 0;
 }

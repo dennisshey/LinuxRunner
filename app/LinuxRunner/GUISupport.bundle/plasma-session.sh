@@ -130,7 +130,7 @@ done
 geometry=$(cat "$session/geometry")
 case "$geometry" in ''|*[!0-9x]*|x*|*x|*x*x*) exit 2;; esac
 LR_PLASMA_WIDTH=${geometry%x*}; LR_PLASMA_HEIGHT=${geometry#*x}
-[ "$LR_PLASMA_WIDTH" -ge 240 ] && [ "$LR_PLASMA_WIDTH" -le 2560 ] && [ "$LR_PLASMA_HEIGHT" -ge 240 ] && [ "$LR_PLASMA_HEIGHT" -le 1600 ] && { [ "$LR_PLASMA_WIDTH" -ge 320 ] || [ "$LR_PLASMA_HEIGHT" -ge 320 ]; } && [ $((LR_PLASMA_WIDTH % 2)) -eq 0 ] && [ $((LR_PLASMA_HEIGHT % 2)) -eq 0 ] || exit 2
+[ "$LR_PLASMA_WIDTH" -ge 240 ] && [ "$LR_PLASMA_WIDTH" -le 2880 ] && [ "$LR_PLASMA_HEIGHT" -ge 240 ] && [ "$LR_PLASMA_HEIGHT" -le 2880 ] && { [ "$LR_PLASMA_WIDTH" -ge 320 ] || [ "$LR_PLASMA_HEIGHT" -ge 320 ]; } && [ $((LR_PLASMA_WIDTH % 2)) -eq 0 ] && [ $((LR_PLASMA_HEIGHT % 2)) -eq 0 ] || exit 2
 runtime_dir=$(mktemp -d /tmp/lr-runtime.XXXXXXXXXX)
 chmod 700 "$runtime_dir"
 export XDG_RUNTIME_DIR="$runtime_dir" LR_PLASMA_WIDTH LR_PLASMA_HEIGHT

@@ -499,7 +499,7 @@
     },
     {
       "name": "lr-plasma-bridge.cpp",
-      "sha256": "7993f1ddf1b173c0c94f3d3de479ec009af0a58010fb43a050bc8497d5ff7c69",
+      "sha256": "d9dba552736346ba916a67726eb2ce95c44d1d185c8d9ba19f7d12dc9918e36f",
       "mode": "0644"
     },
     {
@@ -559,7 +559,7 @@
     },
     {
       "name": "plasma-session.sh",
-      "sha256": "5135654d3c0ca146f5870dc1a373cad2df92de8a4a61707d3f5e3e834a14fb2d",
+      "sha256": "84e4ebc7e68d039dcc75e40c74419c5052662e53950c5e1e03eefff632671199",
       "mode": "0755"
     },
     {
@@ -589,12 +589,12 @@
     },
     {
       "name": "resize-display.sh",
-      "sha256": "41cac25338ea27c5e56554c90fc2187dc0cf06185c59d101cd0d10d94c9d39c2",
+      "sha256": "f0d1df9a6cff78be141130bcdfce6c41e08ceea27c85f48a86ee069c6131731c",
       "mode": "0755"
     },
     {
       "name": "session.sh",
-      "sha256": "c7f0a3b4d1b297f3264e4ca275a7f8259e3d44033fbc26780ff3e258f554bef0",
+      "sha256": "82e908e6496ac9285f89fb7ae47a16a2f5150f4550ba38316ea7fc6783b95519",
       "mode": "0755"
     },
     {
@@ -639,7 +639,7 @@
     },
     {
       "name": "steamos-xorg.conf",
-      "sha256": "753f636ca0e077795e1d47d1e444f2626c7a45c7cc4b8b8821577c4435e7a415",
+      "sha256": "28e8ac1e6eb04bac573cf9028d8c734421eb54018777dfb5b88f1c73e9a62310",
       "mode": "0644"
     },
     {
@@ -689,7 +689,7 @@
     },
     {
       "name": "xorg-native.sh",
-      "sha256": "3113ae627cc9b10a92181342fb8b23db162f6c42a1cf1824b387b6471958bddc",
+      "sha256": "b262ddb6eb9f0a6ea882e24b95b1debd5a88dd4bb004da7f1fb6ec8171ff5abe",
       "mode": "0755"
     },
     {
