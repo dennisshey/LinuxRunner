@@ -18,6 +18,7 @@
 set -u
 cd "$(dirname "$0")"
 . ./support-common.sh
+. ./xorg-native.sh
 mode=${1:-check}
 # Read with the shell itself: minimal images (Manjaro ARM) may not have sed
 # yet; the repair below installs it, but the distribution must be known first.
@@ -55,12 +56,7 @@ gnome_packages_present() {
 }
 helper_key() { { cat support-version; sha256sum "$@"; } | sha256sum | awk '{print $1}'; }
 
-xorg_present() {
-    for lr_xorg in /usr/lib/xorg/Xorg /usr/lib/Xorg /usr/libexec/Xorg /nix/var/nix/profiles/default/bin/Xorg; do
-        [ -x "$lr_xorg" ] && return 0
-    done
-    return 1
-}
+xorg_present() { lr_xorg_binary >/dev/null; }
 
 gui_missing() {
     # Fedora's minimal image/DejaVu outline fonts do not provide xterm's core
@@ -155,7 +151,7 @@ check() {
           if [ -f /var/lib/linuxrunner/initialized ] && { [ "$distro" != fedora ] || have awk; }; then echo first-start=done; else echo first-start=pending; fi
       fi
       if [ ! -x focus-manager ] || [ ! -x gui-test ]; then echo helpers=missing; elif [ "$helpers_stale" = 1 ]; then echo helpers=stale; else echo helpers=current; fi
-      if [ -x /usr/lib/xorg/Xorg ] || [ -x /usr/lib/Xorg ] || [ -x /usr/libexec/Xorg ] || [ -x /nix/var/nix/profiles/default/bin/Xorg ]; then echo xorg=installed; else echo xorg=missing; fi
+      if xorg_present; then echo xorg=installed; else echo xorg=missing; fi
       if have xrandr; then echo xrandr=installed; else echo xrandr=missing; fi
     } > profile-check.result.tmp
     mv profile-check.result.tmp profile-check.result

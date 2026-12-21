@@ -4,6 +4,18 @@ root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/lr-native-xorg.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 . "$root/app/LinuxRunner/GUISupport.bundle/xorg-native.sh"
+# Verify openSUSE /usr/bin/Xorg and /usr/bin/Xorg.bin discovery against a stubbed root.
+mkdir -p "$work/root/usr/bin"
+if LR_XORG_ROOT="$work/root" lr_xorg_binary >/dev/null; then exit 1; fi
+printf '#!/bin/sh\n' > "$work/root/usr/bin/Xorg.bin"
+chmod +x "$work/root/usr/bin/Xorg.bin"
+[ "$(LR_XORG_ROOT="$work/root" lr_xorg_binary)" = "$work/root/usr/bin/Xorg.bin" ]
+printf '#!/bin/sh\n' > "$work/root/usr/bin/Xorg"
+chmod +x "$work/root/usr/bin/Xorg"
+[ "$(LR_XORG_ROOT="$work/root" lr_xorg_binary)" = "$work/root/usr/bin/Xorg" ]
+# Verify desktop-profile.sh shares lr_xorg_binary (xorg_present finds /usr/bin/Xorg).
+grep -q '^\. \./xorg-native\.sh$' "$root/app/LinuxRunner/GUISupport.bundle/desktop-profile.sh"
+! grep -q '/usr/lib/xorg/Xorg' "$root/app/LinuxRunner/GUISupport.bundle/desktop-profile.sh"
 # Isolate prerequisites; this is policy testing, not a GPU qualification.
 lr_xorg_binary() { echo /test/Xorg; }
 glxinfo() { :; }

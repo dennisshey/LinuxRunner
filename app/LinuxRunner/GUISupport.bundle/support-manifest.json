@@ -129,7 +129,7 @@
     },
     {
       "name": "desktop-profile.sh",
-      "sha256": "199719abaad36c81a1d230f48e154a0c8aa016411c68bdac632bf936d8e75a09",
+      "sha256": "a1b51d4f13d4fadfd76f5c4540672b68bf12bdaff7dbb9b16c9681be97973d58",
       "mode": "0755"
     },
     {
@@ -689,7 +689,7 @@
     },
     {
       "name": "xorg-native.sh",
-      "sha256": "b262ddb6eb9f0a6ea882e24b95b1debd5a88dd4bb004da7f1fb6ec8171ff5abe",
+      "sha256": "bc355883cb74d1684a3c9c3c44ed23a16ddcaec710cb9037c334a4f6643ec936",
       "mode": "0755"
     },
     {
