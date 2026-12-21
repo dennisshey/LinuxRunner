@@ -59,7 +59,7 @@ gui_missing() {
     # Fedora's minimal image/DejaVu outline fonts do not provide xterm's core
     # fixed font. Check the real file so existing profiles repair this too.
     if [ "$distro" = fedora ] && [ ! -r /usr/share/X11/fonts/misc/6x13.pcf.gz ]; then return 0; fi
-    for c in Xvfb x11vnc xauth fc-match gcc pkg-config readelf dbus-daemon awk find sed grep; do have "$c" || return 0; done
+    for c in Xvfb x11vnc xauth xrandr fc-match gcc pkg-config readelf dbus-daemon awk find sed grep; do have "$c" || return 0; done
     pkg-config --exists x11 xcb 2>/dev/null || return 0
     [ -x focus-manager ] && [ -x gui-test ] || return 0
     return 1
@@ -379,7 +379,7 @@ repair() {
     apply_flavor
     if gui_missing; then
         install_packages "X server and display support" busybox procps xvfb x11vnc xauth x11-xserver-utils x11-utils x11-apps libx11-dev libxcb1-dev build-essential pkg-config binutils xterm xfonts-base fonts-dejavu-core fontconfig dbus-daemon dbus-x11 librsvg2-common \
-            -- xvfb x11vnc xclock libx11-dev libxcb-dev build-base pkgconf binutils xterm font-misc-misc font-dejavu fontconfig xauth setxkbmap xmodmap dbus \
+            -- xvfb x11vnc xclock libx11-dev libxcb-dev build-base pkgconf binutils xterm font-misc-misc font-dejavu fontconfig xauth xrandr setxkbmap xmodmap dbus \
             -- procps-ng sed grep gawk findutils xorg-server-xvfb x11vnc xorg-xauth xorg-xset xorg-xrandr xorg-xprop xorg-xwininfo xorg-xdpyinfo xorg-xsetroot xorg-xmodmap xorg-setxkbmap xorg-xclock libx11 libxcb gcc make pkgconf binutils xterm xorg-fonts-misc ttf-dejavu fontconfig dbus librsvg \
             -- procps-ng util-linux-core gawk findutils xorg-x11-server-Xvfb x11vnc xorg-x11-xauth xset xrandr xprop xwininfo xdpyinfo xsetroot xmodmap setxkbmap xclock libX11-devel libxcb-devel libXext-devel gcc make pkgconf-pkg-config binutils xterm xorg-x11-fonts-misc dejavu-sans-fonts fontconfig dbus-daemon dbus-tools dbus-x11 librsvg2 \
             -- procps-ng gawk findutils xorg-server-xvfb x11vnc xauth xset xrandr xprop xwininfo xdpyinfo xsetroot xmodmap setxkbmap xclock libX11-devel libxcb-devel libXext-devel gcc make pkg-config binutils xterm font-misc-misc dejavu-fonts-ttf fontconfig dbus librsvg \
