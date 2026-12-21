@@ -4,7 +4,7 @@ set -eu
 verify_resources
 [ "$(uname -m)" = aarch64 ] || support_fail GUI_SUPPORT architecture
 if command -v apk >/dev/null; then
-    packages='xvfb x11vnc xclock libx11-dev libxcb-dev build-base pkgconf binutils xterm font-misc-misc font-dejavu fontconfig xauth setxkbmap xmodmap'
+    packages='xvfb x11vnc xclock libx11-dev libxcb-dev build-base pkgconf binutils xterm font-misc-misc font-dejavu fontconfig xauth xrandr setxkbmap xmodmap'
     if ! apk info -e $packages >/dev/null 2>&1; then apk add --no-cache $packages; fi
 elif command -v apt-get >/dev/null; then
     /usr/lib/linuxrunner/initialize-debian.sh
@@ -16,7 +16,7 @@ elif command -v pacman >/dev/null; then
     /bin/sh ./desktop-profile.sh repair
 else support_fail GUI_SUPPORT package-manager-unsupported
 fi
-for command in Xvfb x11vnc xauth fc-match gcc pkg-config readelf; do
+for command in Xvfb x11vnc xauth xrandr fc-match gcc pkg-config readelf; do
     command -v "$command" >/dev/null || support_fail GUI_SUPPORT "command-missing:$command"
 done
 pkg-config --exists x11 xcb || support_fail GUI_SUPPORT X11-XCB-development-files

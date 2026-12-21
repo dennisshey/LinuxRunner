@@ -129,7 +129,7 @@
     },
     {
       "name": "desktop-profile.sh",
-      "sha256": "ffe397054aa071ee91d7dfb43139388954ad5e0c346b17d85f15cc317512a5e3",
+      "sha256": "e7f63c89bff28b3debd1d55ba7a66e2c023c7e1ac05aff6fe7eabffdb4d2ca89",
       "mode": "0755"
     },
     {
@@ -424,7 +424,7 @@
     },
     {
       "name": "install.sh",
-      "sha256": "8be28596af33c4815fbe4991c15ef82353a7a79a3d8b67745104463f8a3b4729",
+      "sha256": "6c6b02c03763bab1daac494bc016bac8e9443152de5147fb368c58c399554e95",
       "mode": "0755"
     },
     {
